@@ -1,0 +1,823 @@
+//! Wires capture, pacing, encoding, the model and input execution together.
+
+use crate::action::{Action, Command, RiskPolicy};
+use crate::diff::TileDiffer;
+use crate::encode::{EncodeConfig, FrameEncoder};
+use crate::frame::{Frame, MonitorInfo, Rect};
+use crate::input::{lower, InputOp, InputSink};
+use crate::latest::Latest;
+use crate::metrics::{Metrics, Stage};
+use crate::pacer::{Decision, Pacer, PacerConfig};
+use crate::protocol::{Downlink, Uplink};
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+
+/// Raw pixels from a platform capture backend, tightly packed RGBA8.
+pub struct Captured {
+    pub width: u32,
+    pub height: u32,
+    /// Returning the same `Arc` as last time means "nothing new" and is nearly free to diff.
+    pub pixels: Arc<Vec<u8>>,
+}
+
+/// Platform capture backend. Built and used on the capture thread only, so it
+/// does not need to be `Send` (macOS capture objects are not).
+pub trait ScreenSource {
+    fn monitor(&self) -> MonitorInfo;
+    fn grab(&mut self) -> Result<Captured, String>;
+    /// True if `grab` blocks until the next frame on its own (push based capture).
+    fn self_paced(&self) -> bool {
+        false
+    }
+    /// Regions to black out, in global logical coordinates.
+    fn private_rects(&mut self) -> Vec<Rect> {
+        Vec::new()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub capture_hz: u32,
+    pub tile: u32,
+    pub pacer: PacerConfig,
+    pub encode: EncodeConfig,
+    pub policy: RiskPolicy,
+    /// Cursor drift that counts as the user grabbing the mouse.
+    pub override_px: i32,
+    pub override_pause: Duration,
+    pub confirm_timeout: Duration,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            capture_hz: 30,
+            tile: 32,
+            pacer: PacerConfig::default(),
+            encode: EncodeConfig::default(),
+            policy: RiskPolicy::default(),
+            override_px: 4,
+            override_pause: Duration::from_secs(3),
+            confirm_timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum UserInput {
+    Text(String),
+    Stop,
+}
+
+#[derive(Debug)]
+pub enum EngineEvent {
+    Ready,
+    Transcript(String),
+    Acted {
+        action: String,
+        took: Duration,
+    },
+    Declined(String),
+    Confirm {
+        action: String,
+        reply: oneshot::Sender<bool>,
+    },
+    UserTookOver,
+    TaskDone(String),
+    Error(String),
+}
+
+pub struct ModelLink {
+    pub up: mpsc::Sender<Uplink>,
+    pub down: mpsc::Receiver<Downlink>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Stats {
+    pub frames_captured: u64,
+    pub frames_sent: u64,
+    pub frames_dropped: u64,
+    pub actions: u64,
+}
+
+enum ExecResult {
+    Done(Duration),
+    UserMoved,
+    Failed(String),
+}
+
+struct Job {
+    ops: Vec<InputOp>,
+    reply: oneshot::Sender<ExecResult>,
+}
+
+struct Shared {
+    stop: AtomicBool,
+    pacer: Mutex<Pacer>,
+    frames: Latest<Frame>,
+    captured: AtomicU64,
+    sent: AtomicU64,
+    last_frame_sent: Mutex<Option<Instant>>,
+    metrics: Arc<Metrics>,
+}
+
+/// Runs a session until the model disconnects or the user stops it.
+///
+/// The screen source and input sink are built by the given closures on their
+/// own threads.
+pub async fn run<S, I, MakeS, MakeI>(
+    cfg: EngineConfig,
+    make_source: MakeS,
+    make_sink: MakeI,
+    model: ModelLink,
+    mut user: mpsc::Receiver<UserInput>,
+    events: mpsc::Sender<EngineEvent>,
+    metrics: Arc<Metrics>,
+) -> Result<Stats, String>
+where
+    S: ScreenSource,
+    I: InputSink,
+    MakeS: FnOnce() -> Result<S, String> + Send + 'static,
+    MakeI: FnOnce() -> Result<I, String> + Send + 'static,
+{
+    let shared = Arc::new(Shared {
+        stop: AtomicBool::new(false),
+        pacer: Mutex::new(Pacer::new(cfg.pacer.clone())),
+        frames: Latest::new(),
+        captured: AtomicU64::new(0),
+        sent: AtomicU64::new(0),
+        last_frame_sent: Mutex::new(None),
+        metrics,
+    });
+
+    let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<Option<MonitorInfo>, String>>();
+
+    let capture = {
+        let shared = shared.clone();
+        let events = events.clone();
+        let cfg = cfg.clone();
+        let init = init_tx.clone();
+        thread::Builder::new()
+            .name("capture".into())
+            .spawn(move || match make_source() {
+                Ok(source) => {
+                    let _ = init.send(Ok(Some(source.monitor())));
+                    capture_loop(cfg, source, shared, events);
+                }
+                Err(e) => {
+                    shared.frames.close();
+                    let _ = init.send(Err(format!("screen capture: {e}")));
+                }
+            })
+            .map_err(|e| e.to_string())?
+    };
+
+    let (exec_tx, exec_rx) = std::sync::mpsc::channel::<Job>();
+    let executor = {
+        let px = cfg.override_px;
+        let init = init_tx;
+        thread::Builder::new()
+            .name("executor".into())
+            .spawn(move || match make_sink() {
+                Ok(sink) => {
+                    let _ = init.send(Ok(None));
+                    executor_loop(sink, exec_rx, px);
+                }
+                Err(e) => {
+                    let _ = init.send(Err(format!("input control: {e}")));
+                }
+            })
+            .map_err(|e| e.to_string())?
+    };
+
+    // Wait for both threads to come up and learn which monitor we are on.
+    let init = tokio::task::spawn_blocking(move || {
+        let mut monitor = None;
+        for _ in 0..2 {
+            match init_rx.recv() {
+                Ok(Ok(Some(m))) => monitor = Some(m),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err("backend thread died during startup".to_string()),
+            }
+        }
+        monitor.ok_or_else(|| "no monitor".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let monitor = match init {
+        Ok(m) => m,
+        Err(e) => {
+            shared.stop.store(true, Ordering::Release);
+            drop(exec_tx);
+            return Err(e);
+        }
+    };
+
+    let encoder = tokio::spawn(encode_loop(
+        cfg.encode.clone(),
+        shared.clone(),
+        model.up.clone(),
+        events.clone(),
+    ));
+
+    let mut down = model.down;
+    let up = model.up;
+    let mut actions = 0u64;
+    let mut paused_until: Option<Instant> = None;
+    let mut command_at: Option<Instant> = None;
+
+    loop {
+        tokio::select! {
+            msg = down.recv() => {
+                let Some(msg) = msg else { break };
+                match msg {
+                    Downlink::Ready => { let _ = events.send(EngineEvent::Ready).await; }
+                    Downlink::Transcript(t) => { let _ = events.send(EngineEvent::Transcript(t)).await; }
+                    Downlink::Error(e) => { let _ = events.send(EngineEvent::Error(e)).await; }
+                    Downlink::Closed => break,
+                    Downlink::TurnDone | Downlink::Interrupted => {}
+                    Downlink::ToolCall { id, name, args } => {
+                        let received = Instant::now();
+                        if let Some(sent) = *shared.last_frame_sent.lock() {
+                            shared.metrics.record(Stage::Think, received - sent);
+                        }
+                        let ctx = ToolCtx {
+                            cfg: &cfg,
+                            monitor: &monitor,
+                            shared: &shared,
+                            exec: &exec_tx,
+                            events: &events,
+                        };
+                        let (ok, message, acted) = handle_tool(ctx, &name, &args, &mut paused_until, &mut command_at).await;
+                        actions += acted as u64;
+                        if up.send(Uplink::ToolResult { id, name, ok, message }).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            input = user.recv() => {
+                match input {
+                    None | Some(UserInput::Stop) => break,
+                    Some(UserInput::Text(t)) => {
+                        command_at = Some(Instant::now());
+                        paused_until = None;
+                        // Make sure the model is looking at the screen as it is right now.
+                        shared.pacer.lock().force_next();
+                        if up.send(Uplink::Text(t)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    shared.stop.store(true, Ordering::Release);
+    drop(exec_tx);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = capture.join();
+        let _ = executor.join();
+    })
+    .await;
+    shared.frames.close();
+    let _ = encoder.await;
+
+    Ok(Stats {
+        frames_captured: shared.captured.load(Ordering::Relaxed),
+        frames_sent: shared.sent.load(Ordering::Relaxed),
+        frames_dropped: shared.frames.dropped(),
+        actions,
+    })
+}
+
+struct ToolCtx<'a> {
+    cfg: &'a EngineConfig,
+    monitor: &'a MonitorInfo,
+    shared: &'a Shared,
+    exec: &'a std::sync::mpsc::Sender<Job>,
+    events: &'a mpsc::Sender<EngineEvent>,
+}
+
+/// Returns (ok, message for the model, whether input was performed).
+async fn handle_tool(
+    ctx: ToolCtx<'_>,
+    name: &str,
+    args: &serde_json::Value,
+    paused_until: &mut Option<Instant>,
+    command_at: &mut Option<Instant>,
+) -> (bool, String, bool) {
+    let cmd = match Command::from_tool_call(name, args) {
+        Ok(c) => c,
+        Err(e) => return (false, e.to_string(), false),
+    };
+
+    if let Action::Done(summary) = &cmd.action {
+        let _ = ctx
+            .events
+            .send(EngineEvent::TaskDone(summary.clone()))
+            .await;
+        return (true, "ok".into(), false);
+    }
+
+    if paused_until.is_some_and(|t| Instant::now() < t) {
+        return (
+            false,
+            "The user is in control. Wait for new instructions.".into(),
+            false,
+        );
+    }
+
+    let label = cmd.action.to_string();
+    if ctx.cfg.policy.needs_confirmation(&cmd) {
+        let (tx, rx) = oneshot::channel();
+        let asked = ctx
+            .events
+            .send(EngineEvent::Confirm {
+                action: label.clone(),
+                reply: tx,
+            })
+            .await;
+        let approved = asked.is_ok()
+            && matches!(
+                tokio::time::timeout(ctx.cfg.confirm_timeout, rx).await,
+                Ok(Ok(true))
+            );
+        if !approved {
+            let _ = ctx.events.send(EngineEvent::Declined(label)).await;
+            return (false, "The user declined this action.".into(), false);
+        }
+    }
+
+    let (tx, rx) = oneshot::channel();
+    let job = Job {
+        ops: lower(&cmd.action, ctx.monitor),
+        reply: tx,
+    };
+    if ctx.exec.send(job).is_err() {
+        return (false, "input executor stopped".into(), false);
+    }
+
+    match rx.await {
+        Ok(ExecResult::Done(took)) => {
+            let now = Instant::now();
+            ctx.shared.pacer.lock().on_action(now);
+            ctx.shared.metrics.record(Stage::Execute, took);
+            if let Some(start) = command_at.take() {
+                ctx.shared.metrics.record(
+                    Stage::CommandToAction,
+                    now.saturating_duration_since(start + took),
+                );
+            }
+            let _ = ctx
+                .events
+                .send(EngineEvent::Acted {
+                    action: label,
+                    took,
+                })
+                .await;
+            (true, "done".into(), true)
+        }
+        Ok(ExecResult::UserMoved) => {
+            *paused_until = Some(Instant::now() + ctx.cfg.override_pause);
+            let _ = ctx.events.send(EngineEvent::UserTookOver).await;
+            (
+                false,
+                "The user moved the mouse and took control. Stop and wait for new instructions."
+                    .into(),
+                false,
+            )
+        }
+        Ok(ExecResult::Failed(e)) => (false, e, false),
+        Err(_) => (false, "input executor stopped".into(), false),
+    }
+}
+
+fn capture_loop<S: ScreenSource>(
+    cfg: EngineConfig,
+    mut source: S,
+    shared: Arc<Shared>,
+    events: mpsc::Sender<EngineEvent>,
+) {
+    let interval = Duration::from_secs_f64(1.0 / cfg.capture_hz.max(1) as f64);
+    let monitor = source.monitor();
+    let self_paced = source.self_paced();
+    let mut differ = TileDiffer::new(cfg.tile);
+    let mut masks: Arc<Vec<Rect>> = Arc::new(Vec::new());
+    let mut masks_at: Option<Instant> = None;
+    let mut seq = 0u64;
+    let mut next = Instant::now();
+    let mut failures = 0u32;
+
+    while !shared.stop.load(Ordering::Acquire) {
+        let t0 = Instant::now();
+        let shot = match source.grab() {
+            Ok(s) => {
+                failures = 0;
+                s
+            }
+            Err(e) => {
+                failures += 1;
+                if failures == 1 || failures.is_multiple_of(50) {
+                    let _ = events.try_send(EngineEvent::Error(format!("capture failed: {e}")));
+                }
+                thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+        };
+        let captured_at = Instant::now();
+        shared.metrics.record(Stage::Capture, captured_at - t0);
+        shared.captured.fetch_add(1, Ordering::Relaxed);
+
+        if masks_at.is_none_or(|t| captured_at - t > Duration::from_millis(500)) {
+            let rects = source.private_rects();
+            masks = Arc::new(to_frame_rects(&rects, &monitor, shot.width, shot.height));
+            masks_at = Some(captured_at);
+        }
+
+        seq += 1;
+        let frame = Frame {
+            seq,
+            width: shot.width,
+            height: shot.height,
+            pixels: shot.pixels,
+            monitor,
+            masks: masks.clone(),
+            captured_at,
+        };
+
+        let t1 = Instant::now();
+        let change = differ.diff(&frame);
+        shared.metrics.record(Stage::Diff, t1.elapsed());
+
+        if shared
+            .pacer
+            .lock()
+            .on_frame(Instant::now(), change.fraction())
+            == Decision::Send
+        {
+            shared.frames.put(frame);
+        }
+
+        if self_paced {
+            continue;
+        }
+        next += interval;
+        let now = Instant::now();
+        if next > now {
+            thread::sleep(next - now);
+        } else {
+            next = now;
+        }
+    }
+    shared.frames.close();
+}
+
+/// Global logical rects to pixel rects inside this frame.
+fn to_frame_rects(rects: &[Rect], m: &MonitorInfo, w: u32, h: u32) -> Vec<Rect> {
+    let sx = w as f64 / m.width.max(1) as f64;
+    let sy = h as f64 / m.height.max(1) as f64;
+    let bounds = Rect::new(0, 0, w, h);
+    rects
+        .iter()
+        .filter_map(|r| {
+            Rect::new(r.x - m.x, r.y - m.y, r.w, r.h)
+                .scale(sx, sy)
+                .clip(&bounds)
+        })
+        .collect()
+}
+
+async fn encode_loop(
+    cfg: EncodeConfig,
+    shared: Arc<Shared>,
+    up: mpsc::Sender<Uplink>,
+    events: mpsc::Sender<EngineEvent>,
+) {
+    let mut encoder = Some(FrameEncoder::new(cfg));
+    while let Some(frame) = shared.frames.take().await {
+        let mut enc = encoder.take().expect("encoder is returned every iteration");
+        let Ok((enc, result)) = tokio::task::spawn_blocking(move || {
+            let r = enc.encode(&frame);
+            (enc, r)
+        })
+        .await
+        else {
+            break;
+        };
+        encoder = Some(enc);
+
+        match result {
+            Ok(out) => {
+                shared.metrics.record(Stage::Encode, out.took);
+                shared
+                    .metrics
+                    .record(Stage::FrameAge, out.captured_at.elapsed());
+                *shared.last_frame_sent.lock() = Some(Instant::now());
+                if up.send(Uplink::Frame(Arc::new(out))).await.is_err() {
+                    break;
+                }
+                shared.sent.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(e) => {
+                let _ = events.send(EngineEvent::Error(e.to_string())).await;
+            }
+        }
+    }
+}
+
+fn executor_loop<I: InputSink>(
+    mut sink: I,
+    jobs: std::sync::mpsc::Receiver<Job>,
+    override_px: i32,
+) {
+    // Where we last left the cursor. If it is somewhere else now, a person moved it.
+    let mut last_set: Option<(i32, i32)> = None;
+
+    for job in jobs {
+        if let (Some((ex, ey)), Some((cx, cy))) = (last_set, sink.cursor()) {
+            if (ex - cx).abs() > override_px || (ey - cy).abs() > override_px {
+                last_set = None;
+                let _ = job.reply.send(ExecResult::UserMoved);
+                continue;
+            }
+        }
+
+        let start = Instant::now();
+        let mut failed = None;
+        for op in &job.ops {
+            if let InputOp::SleepMs(ms) = op {
+                thread::sleep(Duration::from_millis(*ms));
+                continue;
+            }
+            if let Err(e) = sink.apply(op) {
+                failed = Some(e);
+                break;
+            }
+            if let InputOp::MoveTo(x, y) = op {
+                last_set = Some((*x, *y));
+            }
+        }
+        let _ = job.reply.send(match failed {
+            Some(e) => ExecResult::Failed(e),
+            None => ExecResult::Done(start.elapsed()),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::RecordingSink;
+    use crate::mock::{self, MockConfig};
+    use crate::synth::SyntheticScreen;
+    use serde_json::json;
+
+    fn fast_cfg() -> EngineConfig {
+        EngineConfig {
+            capture_hz: 120,
+            pacer: PacerConfig {
+                min_interval: Duration::from_millis(20),
+                settle: Duration::from_millis(10),
+                max_wait: Duration::from_millis(200),
+                min_change: 0.0005,
+                heartbeat: None,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mock_script_runs_end_to_end() {
+        let screen = SyntheticScreen::new(320, 200, 1.0);
+        let pokes = screen.pokes.clone();
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let sink = RecordingSink {
+            shared: Some(ops.clone()),
+            ..Default::default()
+        };
+
+        let (up_tx, up_rx) = mpsc::channel(16);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        mock::spawn(
+            MockConfig {
+                think: Duration::from_millis(1),
+                script: vec![
+                    ("click".into(), json!({"x": 500, "y": 500})),
+                    ("type_text".into(), json!({"text": "hi"})),
+                    ("done".into(), json!({"summary": "ok"})),
+                ],
+            },
+            up_rx,
+            down_tx,
+        );
+
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let metrics = Arc::new(Metrics::new());
+        let engine = tokio::spawn(run(
+            fast_cfg(),
+            move || Ok(screen),
+            move || Ok(sink),
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            metrics.clone(),
+        ));
+
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+        let mut acted = 0;
+        let deadline = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                ev = ev_rx.recv() => match ev {
+                    Some(EngineEvent::Acted { .. }) => {
+                        acted += 1;
+                        pokes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(EngineEvent::TaskDone(s)) => { assert_eq!(s, "ok"); break; }
+                    Some(EngineEvent::Error(e)) => panic!("{e}"),
+                    Some(_) => {}
+                    None => panic!("engine ended early"),
+                },
+                _ = &mut deadline => panic!("timed out after {acted} actions"),
+            }
+        }
+        user_tx.send(UserInput::Stop).await.unwrap();
+        let stats = engine.await.unwrap().unwrap();
+
+        assert_eq!(acted, 2);
+        assert_eq!(stats.actions, 2);
+        let ops = ops.lock();
+        assert_eq!(ops[0], InputOp::MoveTo(160, 100));
+        assert!(ops.contains(&InputOp::Text("hi".into())));
+        assert!(metrics.count(Stage::CommandToAction) == 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn moving_the_mouse_takes_over() {
+        struct Grabby(RecordingSink, u32);
+        impl InputSink for Grabby {
+            fn cursor(&mut self) -> Option<(i32, i32)> {
+                // Only asked once we have moved the cursor ourselves, so any
+                // answer far from our last move means the user grabbed it.
+                self.1 += 1;
+                Some((900, 900))
+            }
+            fn apply(&mut self, op: &InputOp) -> Result<(), String> {
+                self.0.apply(op)
+            }
+        }
+
+        let (up_tx, up_rx) = mpsc::channel(16);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        mock::spawn(
+            MockConfig {
+                think: Duration::from_millis(1),
+                script: vec![
+                    ("click".into(), json!({"x": 10, "y": 10})),
+                    ("click".into(), json!({"x": 20, "y": 20})),
+                ],
+            },
+            up_rx,
+            down_tx,
+        );
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let engine = tokio::spawn(run(
+            fast_cfg(),
+            || Ok(SyntheticScreen::new(100, 100, 1.0)),
+            || Ok(Grabby(RecordingSink::default(), 0)),
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+
+        let got = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = ev_rx.recv().await {
+                if matches!(ev, EngineEvent::UserTookOver) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap();
+        assert!(got);
+        user_tx.send(UserInput::Stop).await.unwrap();
+        assert_eq!(engine.await.unwrap().unwrap().actions, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sensitive_action_waits_for_approval() {
+        let (up_tx, up_rx) = mpsc::channel(16);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        mock::spawn(
+            MockConfig {
+                think: Duration::from_millis(1),
+                script: vec![(
+                    "press_keys".into(),
+                    json!({"keys": "enter", "sensitive": true}),
+                )],
+            },
+            up_rx,
+            down_tx,
+        );
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let engine = tokio::spawn(run(
+            fast_cfg(),
+            || Ok(SyntheticScreen::new(100, 100, 1.0)),
+            {
+                let ops = ops.clone();
+                move || {
+                    Ok(RecordingSink {
+                        shared: Some(ops),
+                        ..Default::default()
+                    })
+                }
+            },
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = ev_rx.recv().await {
+                match ev {
+                    EngineEvent::Confirm { reply, .. } => {
+                        assert!(ops.lock().is_empty(), "must not act before approval");
+                        reply.send(false).unwrap();
+                    }
+                    EngineEvent::Declined(_) => return,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        user_tx.send(UserInput::Stop).await.unwrap();
+        engine.await.unwrap().unwrap();
+        assert!(ops.lock().is_empty());
+    }
+
+    #[test]
+    fn private_rects_map_to_frame_pixels() {
+        let m = MonitorInfo {
+            x: 100,
+            y: 50,
+            width: 1000,
+            height: 500,
+            scale: 2.0,
+        };
+        let r = to_frame_rects(&[Rect::new(150, 100, 100, 100)], &m, 2000, 1000);
+        assert_eq!(r, vec![Rect::new(100, 100, 200, 200)]);
+        assert!(to_frame_rects(&[Rect::new(5000, 0, 10, 10)], &m, 2000, 1000).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use crate::input::RecordingSink;
+    use crate::synth::SyntheticScreen;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn backend_failure_is_reported() {
+        let (up, _up_rx) = mpsc::channel(1);
+        let (_down_tx, down) = mpsc::channel(1);
+        let (_user_tx, user) = mpsc::channel(1);
+        let (ev, _ev_rx) = mpsc::channel(8);
+        let r = run(
+            EngineConfig::default(),
+            || Ok(SyntheticScreen::new(10, 10, 1.0)),
+            || Err::<RecordingSink, _>("no accessibility permission".to_string()),
+            ModelLink { up, down },
+            user,
+            ev,
+            Arc::new(Metrics::new()),
+        )
+        .await;
+        assert_eq!(r.unwrap_err(), "input control: no accessibility permission");
+    }
+}

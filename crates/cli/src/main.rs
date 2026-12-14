@@ -1,0 +1,513 @@
+#![cfg_attr(not(feature = "native"), allow(dead_code))]
+
+mod gemini;
+#[cfg(feature = "native")]
+mod native;
+
+use anyhow::{bail, Result};
+use clap::{Args, Parser, Subcommand};
+use freefall_core::encode::EncodeConfig;
+use freefall_core::engine::{self, EngineConfig, EngineEvent, ModelLink, Stats, UserInput};
+use freefall_core::input::RecordingSink;
+use freefall_core::metrics::Metrics;
+use freefall_core::mock::{self, MockConfig};
+use freefall_core::pacer::PacerConfig;
+use freefall_core::synth::SyntheticScreen;
+use serde_json::json;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::{mpsc, oneshot, Mutex};
+
+#[derive(Parser)]
+#[command(
+    name = "freefall",
+    version,
+    about = "Real-time computer use for any model"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Start a session. Type requests in the terminal.
+    Run(RunArgs),
+    /// Measure engine overhead with a synthetic screen and a scripted model.
+    Bench(BenchArgs),
+    /// Measure capture, diff and encode speed on this machine.
+    CaptureTest(CaptureArgs),
+    /// Check permissions and setup.
+    Doctor,
+}
+
+#[derive(Args, Clone)]
+struct Tuning {
+    /// Longest edge of frames sent to the model, in pixels.
+    #[arg(long, default_value_t = 1280)]
+    max_edge: u32,
+    /// JPEG quality, 1 to 100.
+    #[arg(long, default_value_t = 70)]
+    quality: u8,
+    /// Minimum milliseconds between frames sent to the model.
+    #[arg(long, default_value_t = 1000)]
+    min_interval_ms: u64,
+    /// Milliseconds the screen must be still before a frame counts as settled.
+    #[arg(long, default_value_t = 120)]
+    settle_ms: u64,
+}
+
+impl Tuning {
+    fn engine(&self) -> EngineConfig {
+        EngineConfig {
+            pacer: PacerConfig {
+                min_interval: Duration::from_millis(self.min_interval_ms),
+                settle: Duration::from_millis(self.settle_ms),
+                ..Default::default()
+            },
+            encode: EncodeConfig {
+                max_edge: self.max_edge,
+                quality: self.quality.clamp(1, 100),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Model backend: gemini or mock.
+    #[arg(long, default_value = "gemini")]
+    model: String,
+    /// Model name passed to the backend.
+    #[arg(
+        long,
+        env = "FREEFALL_MODEL",
+        default_value = "gemini-3.1-flash-live-preview"
+    )]
+    model_name: String,
+    /// Ask for TEXT replies instead of AUDIO (only some models allow it).
+    #[arg(long)]
+    text_replies: bool,
+    /// Black out windows of this app before anything is sent. Repeatable.
+    #[arg(long = "mask", value_name = "APP")]
+    masks: Vec<String>,
+    /// Monitor index from `freefall doctor`. Defaults to the primary monitor.
+    #[arg(long)]
+    monitor: Option<usize>,
+    /// Capture at full physical resolution instead of logical size.
+    #[arg(long)]
+    native_res: bool,
+    #[command(flatten)]
+    tuning: Tuning,
+}
+
+#[derive(Args)]
+struct BenchArgs {
+    #[arg(long, default_value_t = 2560)]
+    width: u32,
+    #[arg(long, default_value_t = 1440)]
+    height: u32,
+    /// Number of scripted actions.
+    #[arg(long, default_value_t = 40)]
+    actions: usize,
+    /// Simulated model latency in milliseconds.
+    #[arg(long, default_value_t = 0)]
+    think_ms: u64,
+    #[command(flatten)]
+    tuning: Tuning,
+}
+
+#[derive(Args)]
+struct CaptureArgs {
+    #[arg(long, default_value_t = 5)]
+    seconds: u64,
+    #[arg(long)]
+    monitor: Option<usize>,
+    #[arg(long)]
+    native_res: bool,
+    #[arg(long, default_value_t = 1280)]
+    max_edge: u32,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Run(a) => run(a).await,
+        Cmd::Bench(a) => bench(a).await,
+        Cmd::CaptureTest(a) => capture_test(a),
+        Cmd::Doctor => doctor(),
+    }
+}
+
+fn model_link(
+    capacity: usize,
+) -> (
+    ModelLink,
+    mpsc::Receiver<freefall_core::protocol::Uplink>,
+    mpsc::Sender<freefall_core::protocol::Downlink>,
+) {
+    let (up_tx, up_rx) = mpsc::channel(capacity);
+    let (down_tx, down_rx) = mpsc::channel(capacity);
+    (
+        ModelLink {
+            up: up_tx,
+            down: down_rx,
+        },
+        up_rx,
+        down_tx,
+    )
+}
+
+#[cfg(feature = "native")]
+async fn run(a: RunArgs) -> Result<()> {
+    use anyhow::Context;
+    use freefall_core::tools;
+    use native::{NativeInput, NativeScreen, ScreenOptions};
+
+    let (link, up_rx, down_tx) = model_link(64);
+    match a.model.as_str() {
+        "gemini" => {
+            let api_key = std::env::var("GEMINI_API_KEY").context("set GEMINI_API_KEY")?;
+            let cfg = gemini::GeminiConfig {
+                api_key,
+                model: a.model_name.clone(),
+                system_prompt: tools::SYSTEM_PROMPT.to_string(),
+                modality: if a.text_replies { "TEXT" } else { "AUDIO" }.to_string(),
+            };
+            eprintln!("connecting to {} ...", a.model_name);
+            gemini::connect(cfg, up_rx, down_tx).await?;
+        }
+        "mock" => {
+            mock::spawn(
+                MockConfig {
+                    think: Duration::from_millis(300),
+                    script: vec![
+                        ("move_mouse".into(), json!({"x": 500, "y": 500})),
+                        (
+                            "done".into(),
+                            json!({"summary": "moved the mouse to the middle"}),
+                        ),
+                    ],
+                },
+                up_rx,
+                down_tx,
+            );
+        }
+        other => bail!("unknown model backend `{other}`"),
+    }
+
+    let screen_opts = ScreenOptions {
+        monitor: a.monitor,
+        logical: !a.native_res,
+        fps: 60,
+        mask_apps: a.masks.clone(),
+    };
+    let metrics = Arc::new(Metrics::new());
+    let (user_tx, user_rx) = mpsc::channel(16);
+    let (ev_tx, ev_rx) = mpsc::channel(64);
+
+    let pending: Arc<Mutex<Option<oneshot::Sender<bool>>>> = Arc::new(Mutex::new(None));
+    tokio::spawn(print_events(ev_rx, pending.clone()));
+    tokio::spawn(read_terminal(user_tx.clone(), pending, metrics.clone()));
+    {
+        let user_tx = user_tx.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                let _ = user_tx.send(UserInput::Stop).await;
+            }
+        });
+    }
+
+    if !a.masks.is_empty() {
+        eprintln!("masking: {}", a.masks.join(", "));
+    }
+    eprintln!("type a request and press enter. /stats for timings, /quit to stop.\n");
+
+    let stats = engine::run(
+        a.tuning.engine(),
+        move || NativeScreen::open(screen_opts),
+        NativeInput::open,
+        link,
+        user_rx,
+        ev_tx,
+        metrics.clone(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+
+    print_summary(&stats, &metrics);
+    Ok(())
+}
+
+#[cfg(not(feature = "native"))]
+async fn run(_: RunArgs) -> Result<()> {
+    bail!("built without the `native` feature, so there is no screen or input backend")
+}
+
+async fn print_events(
+    mut rx: mpsc::Receiver<EngineEvent>,
+    pending: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+) {
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            EngineEvent::Ready => eprintln!("[ready]"),
+            EngineEvent::Transcript(t) => println!("model: {t}"),
+            EngineEvent::Acted { action, took } => {
+                eprintln!("  -> {action} ({:.1} ms)", took.as_secs_f64() * 1000.0)
+            }
+            EngineEvent::Declined(a) => eprintln!("  x  declined: {a}"),
+            EngineEvent::Confirm { action, reply } => {
+                eprintln!("  ?  model wants to: {action}. allow? [y/N]");
+                *pending.lock().await = Some(reply);
+            }
+            EngineEvent::UserTookOver => {
+                eprintln!("  || you moved the mouse, agent paused. type to continue.")
+            }
+            EngineEvent::TaskDone(s) => eprintln!("[done] {s}"),
+            EngineEvent::Error(e) => eprintln!("[error] {e}"),
+        }
+    }
+}
+
+async fn read_terminal(
+    tx: mpsc::Sender<UserInput>,
+    pending: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    metrics: Arc<Metrics>,
+) {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let line = line.trim().to_string();
+        if let Some(reply) = pending.lock().await.take() {
+            let yes = matches!(line.to_lowercase().as_str(), "y" | "yes");
+            let _ = reply.send(yes);
+            continue;
+        }
+        match line.as_str() {
+            "" => {}
+            "/quit" | "/exit" => {
+                let _ = tx.send(UserInput::Stop).await;
+                return;
+            }
+            "/stats" => eprintln!("{}", metrics.report()),
+            _ => {
+                if tx.send(UserInput::Text(line)).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+    let _ = tx.send(UserInput::Stop).await;
+}
+
+fn print_summary(stats: &Stats, metrics: &Metrics) {
+    eprintln!(
+        "\nframes captured {}, sent {}, dropped {}, actions {}\n",
+        stats.frames_captured, stats.frames_sent, stats.frames_dropped, stats.actions
+    );
+    eprintln!("{}", metrics.report());
+}
+
+async fn bench(a: BenchArgs) -> Result<()> {
+    let mut cfg = a.tuning.engine();
+    cfg.capture_hz = 60;
+    let screen = SyntheticScreen::new(a.width, a.height, 1.0);
+    let pokes = screen.pokes.clone();
+
+    let mut script: Vec<_> = (0..a.actions)
+        .map(|i| {
+            let x = (i * 137) % 1000;
+            ("click".to_string(), json!({ "x": x, "y": 500 }))
+        })
+        .collect();
+    script.push(("done".into(), json!({ "summary": "bench finished" })));
+
+    let (link, up_rx, down_tx) = model_link(64);
+    mock::spawn(
+        MockConfig {
+            think: Duration::from_millis(a.think_ms),
+            script,
+        },
+        up_rx,
+        down_tx,
+    );
+
+    let metrics = Arc::new(Metrics::new());
+    let (user_tx, user_rx) = mpsc::channel(4);
+    let (ev_tx, mut ev_rx) = mpsc::channel(256);
+
+    eprintln!(
+        "bench: {}x{} synthetic screen, {} actions, {} ms think",
+        a.width, a.height, a.actions, a.think_ms
+    );
+    let started = std::time::Instant::now();
+    let engine = tokio::spawn(engine::run(
+        cfg,
+        move || Ok(screen),
+        || Ok(RecordingSink::default()),
+        link,
+        user_rx,
+        ev_tx,
+        metrics.clone(),
+    ));
+    user_tx.send(UserInput::Text("go".into())).await?;
+
+    while let Some(ev) = ev_rx.recv().await {
+        match ev {
+            // The fake UI reacts to every action, like a real one would.
+            EngineEvent::Acted { .. } => {
+                pokes.fetch_add(1, Ordering::Relaxed);
+            }
+            EngineEvent::TaskDone(_) => break,
+            EngineEvent::Error(e) => bail!(e),
+            _ => {}
+        }
+    }
+    let elapsed = started.elapsed();
+    user_tx.send(UserInput::Stop).await?;
+    let stats = engine.await?.map_err(anyhow::Error::msg)?;
+    print_summary(&stats, &metrics);
+    eprintln!(
+        "wall time {:.2}s, {:.1} actions/s",
+        elapsed.as_secs_f64(),
+        stats.actions as f64 / elapsed.as_secs_f64()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "native")]
+fn capture_test(a: CaptureArgs) -> Result<()> {
+    use freefall_core::diff::TileDiffer;
+    use freefall_core::encode::FrameEncoder;
+    use freefall_core::engine::ScreenSource;
+    use freefall_core::frame::Frame;
+    use freefall_core::metrics::Stage;
+    use std::time::Instant;
+
+    let mut screen = native::NativeScreen::open(native::ScreenOptions {
+        monitor: a.monitor,
+        logical: !a.native_res,
+        fps: 60,
+        mask_apps: vec![],
+    })
+    .map_err(anyhow::Error::msg)?;
+    let m = screen.monitor();
+    eprintln!(
+        "monitor {}x{} at {},{} scale {}. move some windows around for {}s ...",
+        m.width, m.height, m.x, m.y, m.scale, a.seconds
+    );
+
+    let metrics = Metrics::new();
+    let mut differ = TileDiffer::new(32);
+    let mut enc = FrameEncoder::new(EncodeConfig {
+        max_edge: a.max_edge,
+        quality: 70,
+    });
+    let end = Instant::now() + Duration::from_secs(a.seconds);
+    let (mut fresh, mut size) = (0u32, (0, 0));
+    let mut last_ptr = std::ptr::null();
+
+    while Instant::now() < end {
+        let t = Instant::now();
+        let c = screen.grab().map_err(anyhow::Error::msg)?;
+        if Arc::as_ptr(&c.pixels) == last_ptr {
+            continue;
+        }
+        last_ptr = Arc::as_ptr(&c.pixels);
+        metrics.record(Stage::Capture, t.elapsed());
+        fresh += 1;
+        size = (c.width, c.height);
+        let f = Frame {
+            seq: fresh as u64,
+            width: c.width,
+            height: c.height,
+            pixels: c.pixels,
+            monitor: m,
+            masks: Arc::new(vec![]),
+            captured_at: Instant::now(),
+        };
+        let t = Instant::now();
+        differ.diff(&f);
+        metrics.record(Stage::Diff, t.elapsed());
+        let out = enc.encode(&f).map_err(anyhow::Error::msg)?;
+        metrics.record(Stage::Encode, out.took);
+    }
+
+    eprintln!(
+        "{fresh} new frames at {}x{} ({:.1} fps while things were moving)\n",
+        size.0,
+        size.1,
+        fresh as f64 / a.seconds as f64
+    );
+    eprintln!("{}", metrics.report());
+    Ok(())
+}
+
+#[cfg(not(feature = "native"))]
+fn capture_test(_: CaptureArgs) -> Result<()> {
+    bail!("built without the `native` feature")
+}
+
+#[cfg(feature = "native")]
+fn doctor() -> Result<()> {
+    use freefall_core::engine::ScreenSource;
+
+    let ok = |s: &str| eprintln!("  ok    {s}");
+    let bad = |s: &str| eprintln!("  FAIL  {s}");
+
+    eprintln!("monitors:");
+    match native::monitor_list() {
+        Ok(list) => {
+            for (i, (name, m, primary)) in list.iter().enumerate() {
+                eprintln!(
+                    "  [{i}] {name} {}x{} at {},{} scale {}{}",
+                    m.width,
+                    m.height,
+                    m.x,
+                    m.y,
+                    m.scale,
+                    if *primary { " (primary)" } else { "" }
+                );
+            }
+        }
+        Err(e) => bad(&format!("listing monitors: {e}")),
+    }
+
+    eprintln!("checks:");
+    match native::NativeScreen::open(native::ScreenOptions {
+        monitor: None,
+        logical: true,
+        fps: 30,
+        mask_apps: vec![],
+    })
+    .and_then(|mut s| s.grab())
+    {
+        Ok(c) => ok(&format!("screen capture works ({}x{})", c.width, c.height)),
+        Err(e) => bad(&format!(
+            "screen capture: {e}. On macOS: System Settings > Privacy & Security > Screen Recording"
+        )),
+    }
+    match native::NativeInput::open() {
+        Ok(mut i) => match freefall_core::input::InputSink::cursor(&mut i) {
+            Some((x, y)) => ok(&format!("input control works (cursor at {x},{y})")),
+            None => bad("input control: cannot read cursor"),
+        },
+        Err(e) => bad(&format!(
+            "input control: {e}. On macOS: System Settings > Privacy & Security > Accessibility"
+        )),
+    }
+    if std::env::var("GEMINI_API_KEY").is_ok_and(|k| !k.is_empty()) {
+        ok("GEMINI_API_KEY is set");
+    } else {
+        bad("GEMINI_API_KEY is not set");
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "native"))]
+fn doctor() -> Result<()> {
+    bail!("built without the `native` feature")
+}

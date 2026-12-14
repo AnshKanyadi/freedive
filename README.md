@@ -1,0 +1,83 @@
+# freefall
+
+Real-time computer use for any model. freefall watches your screen, sends the model the right frame at the right moment, and turns its tool calls into mouse and keyboard input with a few milliseconds of overhead.
+
+Think OpenAI's Skydive, but open source, model agnostic, and with your sensitive windows blacked out before anything leaves your machine.
+
+```
+$ freefall run --mask 1Password --mask Messages
+connecting to gemini-3.1-flash-live-preview ...
+[ready]
+> open a new safari tab and search for the weather in amherst
+  -> press cmd+t (0.4 ms)
+  -> type "weather amherst" (3.1 ms)
+  -> press enter (0.3 ms)
+model: It's 28 degrees and snowing in Amherst.
+[done] searched for the weather
+```
+
+## Why it's fast
+
+Most computer-use agents run a loop: screenshot, upload, wait, click, repeat. Streaming model APIs take individual frames (Gemini Live takes about one per second), so speed comes from picking the right frame and the right moment to send it:
+
+- **Event driven frames.** Nothing is sent on a timer. A frame goes out when the screen changed and then stopped changing. Static screen, zero frames.
+- **Post-action priority.** The first settled frame after an action is the one the model is waiting for, so it goes out the moment the rate limit allows.
+- **Latest only.** If anything downstream is slow, stale frames are dropped. The model never reacts to the past.
+- **Cheap change detection.** 32x32 tile diff with whole-row early exit.
+- **Push based capture.** ScreenCaptureKit on macOS and DXGI on Windows deliver frames only when pixels change, downscaled by the compositor.
+
+## Engine overhead
+
+`freefall bench` drives the full pipeline with a synthetic screen and a scripted model, so the numbers are pure engine cost.
+
+2560x1440 source, 2 core cloud VM:
+
+| stage | p50 | p99 |
+|---|---|---|
+| diff | 1.4 ms | 2.1 ms |
+| encode (to 1280 px JPEG) | 12.5 ms | 20.8 ms |
+| settled frame to wire | 14.2 ms | 20.9 ms |
+| execute action | < 0.1 ms | < 0.1 ms |
+
+Run it on your machine: `cargo run --release -- bench`
+
+## Install
+
+```
+git clone https://github.com/AnshKanyadi/freefall
+cd freefall
+cargo build --release
+./target/release/freefall doctor
+```
+
+macOS needs Screen Recording and Accessibility permission for your terminal (System Settings > Privacy & Security). `doctor` tells you what is missing.
+
+## Use
+
+```
+export GEMINI_API_KEY=...
+freefall run                         # type requests in the terminal
+freefall run --mask "1Password"      # black out an app's windows
+freefall run --monitor 1             # pick a monitor (see doctor)
+freefall capture-test                # how fast can this machine capture and encode
+freefall bench                       # engine overhead with a fake model
+```
+
+While it runs:
+
+- Move the mouse and the agent pauses. Type to continue.
+- Anything the model marks as sensitive (send, delete, buy) and shortcuts like `cmd+q` wait for you to type `y`.
+- `/stats` prints latency histograms. `/quit` or Ctrl+C stops.
+
+## Layout
+
+```
+crates/core   diffing, pacing, encoding, actions, engine. No platform code, fully tested.
+crates/cli    xcap capture, enigo input, Gemini Live adapter, CLI.
+```
+
+See [SPEC.md](SPEC.md) for the design and roadmap: voice input, MCP server mode, OpenAI Realtime and local models next.
+
+## License
+
+MIT

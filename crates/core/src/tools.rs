@@ -1,0 +1,239 @@
+//! Tool definitions shared by every model adapter.
+
+use serde_json::{json, Map, Value};
+
+#[derive(Debug, Clone, Copy)]
+pub enum ParamType {
+    Number,
+    Integer,
+    String,
+    Boolean,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Param {
+    pub name: &'static str,
+    pub ty: ParamType,
+    pub desc: &'static str,
+    pub required: bool,
+    pub choices: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub desc: &'static str,
+    pub params: &'static [Param],
+}
+
+const fn p(name: &'static str, ty: ParamType, desc: &'static str) -> Param {
+    Param {
+        name,
+        ty,
+        desc,
+        required: true,
+        choices: &[],
+    }
+}
+
+const fn opt(name: &'static str, ty: ParamType, desc: &'static str) -> Param {
+    Param {
+        name,
+        ty,
+        desc,
+        required: false,
+        choices: &[],
+    }
+}
+
+const X: Param = p(
+    "x",
+    ParamType::Number,
+    "Horizontal position, 0 (left) to 1000 (right).",
+);
+const Y: Param = p(
+    "y",
+    ParamType::Number,
+    "Vertical position, 0 (top) to 1000 (bottom).",
+);
+const SENSITIVE: Param = opt(
+    "sensitive",
+    ParamType::Boolean,
+    "True if this action sends, posts, deletes, buys or otherwise cannot be undone.",
+);
+
+pub const TOOLS: &[ToolSpec] = &[
+    ToolSpec {
+        name: "click",
+        desc: "Click at a point on the screen.",
+        params: &[
+            X,
+            Y,
+            Param {
+                name: "button",
+                ty: ParamType::String,
+                desc: "Mouse button.",
+                required: false,
+                choices: &["left", "right", "middle"],
+            },
+            opt("double", ParamType::Boolean, "Double click."),
+            SENSITIVE,
+        ],
+    },
+    ToolSpec {
+        name: "type_text",
+        desc: "Type text into the focused field. Click the field first if it is not focused.",
+        params: &[p("text", ParamType::String, "Text to type."), SENSITIVE],
+    },
+    ToolSpec {
+        name: "press_keys",
+        desc: "Press a key or shortcut, for example `enter`, `tab`, `cmd+t`, `cmd+shift+4`.",
+        params: &[
+            p("keys", ParamType::String, "Keys joined with +."),
+            SENSITIVE,
+        ],
+    },
+    ToolSpec {
+        name: "scroll",
+        desc: "Scroll at a point. Positive dy scrolls down, positive dx scrolls right.",
+        params: &[
+            X,
+            Y,
+            opt("dy", ParamType::Integer, "Vertical wheel ticks."),
+            opt("dx", ParamType::Integer, "Horizontal wheel ticks."),
+        ],
+    },
+    ToolSpec {
+        name: "move_mouse",
+        desc: "Move the pointer without clicking, for hover menus and tooltips.",
+        params: &[X, Y],
+    },
+    ToolSpec {
+        name: "drag",
+        desc: "Press at one point, move to another and release.",
+        params: &[
+            p("x1", ParamType::Number, "Start x, 0 to 1000."),
+            p("y1", ParamType::Number, "Start y, 0 to 1000."),
+            p("x2", ParamType::Number, "End x, 0 to 1000."),
+            p("y2", ParamType::Number, "End y, 0 to 1000."),
+            SENSITIVE,
+        ],
+    },
+    ToolSpec {
+        name: "wait",
+        desc: "Wait for something to load before acting again.",
+        params: &[p("ms", ParamType::Integer, "Milliseconds, at most 5000.")],
+    },
+    ToolSpec {
+        name: "done",
+        desc: "Call when the task is finished or cannot be done.",
+        params: &[p(
+            "summary",
+            ParamType::String,
+            "One sentence on what happened.",
+        )],
+    },
+];
+
+pub const SYSTEM_PROMPT: &str = "\
+You control a computer for the user. You receive screenshots of their screen as it changes, \
+and you act only through the provided tools.
+
+Coordinates are on a 0 to 1000 grid over the latest screenshot: x=0 is the left edge, x=1000 the \
+right edge, y=0 the top, y=1000 the bottom. Aim for the center of the element.
+
+Rules:
+- One tool call at a time. After each action, wait for the next screenshot before deciding again.
+- Set sensitive=true for anything that sends, posts, deletes, purchases or cannot be undone. The \
+user will be asked to approve it.
+- If a tool result says the user took control, stop and wait for new instructions.
+- Keep spoken replies short. Act first, talk after.
+- Call done when the task is finished.";
+
+impl ParamType {
+    fn json_schema(self) -> &'static str {
+        match self {
+            ParamType::Number => "number",
+            ParamType::Integer => "integer",
+            ParamType::String => "string",
+            ParamType::Boolean => "boolean",
+        }
+    }
+}
+
+fn schema(tool: &ToolSpec, upper: bool) -> Value {
+    let mut props = Map::new();
+    let mut required = Vec::new();
+    for prm in tool.params {
+        let ty = prm.ty.json_schema();
+        let ty = if upper {
+            ty.to_ascii_uppercase()
+        } else {
+            ty.to_string()
+        };
+        let mut v = json!({ "type": ty, "description": prm.desc });
+        if !prm.choices.is_empty() {
+            v["enum"] = json!(prm.choices);
+        }
+        props.insert(prm.name.to_string(), v);
+        if prm.required {
+            required.push(prm.name);
+        }
+    }
+    json!({
+        "type": if upper { "OBJECT" } else { "object" },
+        "properties": props,
+        "required": required,
+    })
+}
+
+/// `tools[0].functionDeclarations` for the Gemini API.
+pub fn gemini_declarations() -> Value {
+    let decls: Vec<Value> = TOOLS
+        .iter()
+        .map(|t| json!({ "name": t.name, "description": t.desc, "parameters": schema(t, true) }))
+        .collect();
+    json!([{ "functionDeclarations": decls }])
+}
+
+/// Plain JSON Schema tool list (OpenAI, MCP).
+pub fn json_schema_tools() -> Vec<Value> {
+    TOOLS
+        .iter()
+        .map(|t| json!({ "name": t.name, "description": t.desc, "parameters": schema(t, false) }))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::Command;
+
+    #[test]
+    fn every_tool_parses_with_required_args() {
+        for t in TOOLS {
+            let mut args = Map::new();
+            for prm in t.params.iter().filter(|p| p.required) {
+                let v = match (prm.name, prm.ty) {
+                    ("keys", _) => json!("enter"),
+                    (_, ParamType::String) => json!("x"),
+                    (_, ParamType::Boolean) => json!(false),
+                    _ => json!(10),
+                };
+                args.insert(prm.name.into(), v);
+            }
+            Command::from_tool_call(t.name, &Value::Object(args))
+                .unwrap_or_else(|e| panic!("{}: {e}", t.name));
+        }
+    }
+
+    #[test]
+    fn gemini_format_uses_upper_types() {
+        let d = gemini_declarations();
+        let click = &d[0]["functionDeclarations"][0];
+        assert_eq!(click["name"], "click");
+        assert_eq!(click["parameters"]["type"], "OBJECT");
+        assert_eq!(click["parameters"]["properties"]["x"]["type"], "NUMBER");
+        assert_eq!(click["parameters"]["required"], json!(["x", "y"]));
+    }
+}

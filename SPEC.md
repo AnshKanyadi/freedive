@@ -1,0 +1,199 @@
+# freefall spec
+
+freefall is an open source engine for real-time computer use. It watches the screen, listens to the user, talks to a model over a streaming connection, and performs the model's actions with low latency. Any model that speaks a supported streaming protocol can drive it.
+
+This document is the source of truth for what we are building and in what order.
+
+## 1. Goals
+
+1. **Fast.** Minimize the time from "user finishes asking" to "first action happens", and from "action happens" to "model sees the result".
+2. **Model agnostic.** Gemini Live first, then OpenAI Realtime, then local models. Swapping models is a config change.
+3. **Private by default.** Sensitive windows are blacked out before a frame ever leaves the machine. Nothing is written to disk unless the user asks for a trace.
+4. **User stays in charge.** Physical input always wins. Risky actions wait for confirmation. There is always a kill switch.
+5. **Measurable.** Every stage is timed. We publish benchmark numbers and the harness that produced them.
+
+### Non-goals (for now)
+
+- Training or hosting models.
+- A polished consumer app. A CLI and an MCP server come first. A menu bar app can come later.
+- Driving remote VMs. This runs on the machine it controls.
+
+## 2. Key insight
+
+Streaming model APIs do not accept real video today. Gemini Live takes individual JPEG or PNG frames, capped at about one per second. OpenAI Realtime takes images as conversation items. So "send a live video stream" is not the win.
+
+The win is **choosing the right frame and sending it at the right moment**:
+
+- Do not send frames on a fixed timer. Send when the screen has changed and then **settled** (stopped changing for a short window, default 120 ms).
+- Right after the engine performs an action, the next settled frame is the most valuable frame in the session. It goes out at the earliest moment the rate limit allows.
+- If nothing changed, send nothing. Static screens cost zero tokens.
+- If the screen keeps changing (video, animation), send at most every `max_wait` so the model is not starved.
+
+Everything else in the design serves this: cheap change detection, a latest-only frame slot so the model never sees stale frames, and fast encoding.
+
+## 3. Architecture
+
+```
+            capture thread                         tokio runtime
+ ┌──────────────────────────────────┐   ┌───────────────────────────────────────┐
+ │ grab frame (30 to 60 Hz)         │   │                                       │
+ │ diff vs previous (tile compare)  │   │  encoder task                         │
+ │ pacer decides: send or skip  ────┼──►│  (latest-only slot, drops stale)      │
+ │ window list -> privacy rects     │   │  downscale + mask + JPEG              │
+ └──────────────────────────────────┘   │        │                              │
+                ▲                       │        ▼                              │
+                │ action timestamps     │  model adapter (websocket)  ◄── text  │
+                │                       │        │                     ◄── mic  │
+ ┌──────────────┴───────────────────┐   │        ▼ tool calls                   │
+ │ executor thread                  │◄──┤  safety gate (confirm, override)      │
+ │ mouse, keyboard, scroll          │   │                                       │
+ │ detects user taking over         ├──►│  tool results back to the model       │
+ └──────────────────────────────────┘   └───────────────────────────────────────┘
+```
+
+### 3.1 Threads and tasks
+
+| Unit | Kind | Why |
+|---|---|---|
+| Capture | OS thread | Platform capture APIs block. Keeps the async runtime free. |
+| Encoder | tokio task + `spawn_blocking` | CPU bound, runs only when the pacer says send. |
+| Model adapter | tokio task (reader and writer halves) | Network IO. |
+| Executor | OS thread | Input APIs are blocking and some are not `Send`. |
+| Stdin / mic | tokio task / OS thread | User input. |
+
+Communication is by channels only. No shared mutable state except atomics for counters.
+
+### 3.2 Backpressure rules
+
+- **Frames:** latest-only slot. If the encoder or network is slow, older frames are dropped and counted. The model always gets the freshest frame.
+- **Audio:** bounded queue of 20 ms chunks. If more than 500 ms is queued, drop the oldest chunks. Audio is never allowed to delay frames or actions.
+- **Actions:** unbounded but in order. Actions are never dropped. A stop command clears the queue.
+
+### 3.3 Frame pipeline
+
+1. **Capture.** Raw RGBA in physical pixels. Monitor origin, logical size and scale factor are attached.
+2. **Diff.** Split into 32x32 tiles. Compare each tile against the previous frame with an early exit memcmp per tile row. Output: dirty tile count, fraction, bounding box. Target under 1 ms for 1080p on one core.
+3. **Pace.** See section 2. Inputs: change fraction, timestamps, last action time. Output: send or skip.
+4. **Encode.** Downscale so the long edge is at most 1280 px (configurable), black out privacy rects, JPEG at quality 70. Target under 15 ms for 1440p input.
+5. **Send.** Base64 into the adapter's wire format.
+
+### 3.4 Coordinates
+
+The model works in a normalized grid: x and y from 0 to 1000 over the image it was sent, origin top left. The engine maps that to logical screen points using the monitor of the frame:
+
+```
+screen_x = monitor.x + x / 1000 * monitor.width
+screen_y = monitor.y + y / 1000 * monitor.height
+```
+
+This avoids every retina and downscale bug, and Gemini models are already good with 0 to 1000 grids.
+
+### 3.5 Tools exposed to the model
+
+| Tool | Args | Notes |
+|---|---|---|
+| `click` | `x`, `y`, `button` (left/right/middle), `double` | |
+| `type_text` | `text` | |
+| `press_keys` | `keys` like `cmd+shift+t` or `enter` | |
+| `scroll` | `x`, `y`, `dy`, `dx` | wheel ticks, positive is down/right |
+| `move_mouse` | `x`, `y` | hover menus |
+| `drag` | `x1`, `y1`, `x2`, `y2` | |
+| `wait` | `ms` (max 5000) | |
+| `done` | `summary` | ends the task |
+
+Every action tool also takes `sensitive: bool`. The system prompt tells the model to set it for sending messages, deleting, purchasing, or posting. One tool definition list renders to Gemini function declarations, JSON Schema for OpenAI, and MCP.
+
+### 3.6 Safety
+
+- **User override.** Before each action the executor reads the cursor. If it is more than 4 px from where the engine last put it, the user moved the mouse. The agent pauses for 3 s (configurable) and the model is told "user took control".
+- **Confirmation.** `sensitive: true`, or a key combo on the local deny list (`cmd+q`, `cmd+delete`, `cmd+backspace`, `ctrl+alt+delete`, ...), waits for the user to approve in the terminal. Later this moves to an overlay.
+- **Kill switch.** Ctrl+C in the terminal now. A global hotkey (double Escape) in milestone 2.
+- **Privacy.** `--mask "1Password" --mask "Messages"` blacks out windows of those apps. Masking happens on the downscaled buffer right before JPEG, so unmasked pixels never exist in anything sent.
+
+### 3.7 Model adapters
+
+All adapters implement the same channel interface:
+
+```
+Uplink:   Frame(jpeg) | Audio(pcm16) | Text(str) | ToolResult{id, name, ok, message}
+Downlink: Ready | ToolCall{id, name, args} | Transcript(str) | TurnDone | Error(str) | Closed
+```
+
+| Adapter | Milestone | Transport |
+|---|---|---|
+| `mock` | 1 | in process, scripted, for tests and engine benchmarks |
+| `gemini` | 1 | Gemini Live websocket, `realtimeInput` for frames, audio and text, `toolCall` / `toolResponse` |
+| `openai` | 3 | Realtime websocket, frames as `input_image` items |
+| `local` | 3 | OpenAI compatible chat endpoint (llama.cpp, vLLM) in step mode |
+
+## 4. Metrics
+
+Each action gets a trace with these timestamps:
+
+- `frame_captured`, `frame_sent`, `tool_call_received`, `action_done`, `next_frame_settled`, `next_frame_sent`
+
+Histograms (p50, p90, p99) per stage: capture, diff, encode, model think, execute, settle. Plus the headline number:
+
+- **command to first action:** user finishes the request (Enter, or end of speech) to the first input event.
+
+`freefall bench` runs the full pipeline against synthetic frames and the mock model to measure engine overhead alone. `freefall bench --model gemini --task tasks/*.toml` runs scripted real tasks and prints the same table.
+
+## 5. CLI
+
+```
+freefall run [--model gemini] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
+freefall bench [--frames 600] [--width 2560 --height 1440]
+freefall capture-test [--seconds 5]      # capture, diff and encode timings on this machine
+freefall doctor                          # permissions and environment check
+```
+
+Env: `GEMINI_API_KEY`, `FREEFALL_MODEL` (default `gemini-3.1-flash-live-preview`).
+
+## 6. Code layout
+
+```
+crates/core     pure logic, no platform deps, fully unit tested
+  frame.rs      Frame, Rect, MonitorInfo
+  diff.rs       tile differ
+  pacer.rs      send/skip policy
+  latest.rs     latest-only slot with drop counter
+  encode.rs     downscale, mask, jpeg
+  action.rs     Action, key combos, coordinate mapping, risk policy
+  tools.rs      tool definitions and renderers
+  protocol.rs   Uplink / Downlink
+  mock.rs       mock model
+  metrics.rs    stage histograms and report
+  engine.rs     wires capture, pacer, encoder, model and executor together
+crates/cli      binary: native capture (xcap), input (enigo), gemini adapter, CLI
+```
+
+## 7. Milestones
+
+**M1: it works (this week)**
+Core pipeline, native capture and input, Gemini Live adapter, text prompts from the terminal, confirmation prompts, user override, `bench`, `capture-test`, `doctor`.
+
+**M2: it talks**
+Mic input (cpal, 16 kHz PCM), model audio playback, global double Escape kill switch, MCP server mode so Claude Code, Codex and others can call `freefall` as a tool.
+
+**M3: it flies**
+ScreenCaptureKit backend on macOS (push based, dirty rects from the OS, no polling), OpenAI Realtime and local adapters, crop and zoom tool so the model can ask for a high resolution region.
+
+**M4: launch**
+Overlay for annotations and confirmations, Windows and Linux backends, published benchmark page and demo video.
+
+## 8. Performance targets (M1, Apple Silicon, 1440p)
+
+| Stage | Target |
+|---|---|
+| diff | < 1 ms |
+| encode | < 15 ms |
+| action execute | < 5 ms |
+| engine overhead, frame settled to bytes on the wire | < 25 ms |
+
+## 9. Conventions
+
+- Rust stable, `cargo fmt`, `cargo clippy -D warnings` clean.
+- Comments explain why, not what. No banner comments.
+- Commits: short, imperative, no prefixes (`add tile differ`, `fix retina mapping`).
+- Errors: `thiserror` in core, `anyhow` in the binary.
+- No `unsafe` outside platform backends.
