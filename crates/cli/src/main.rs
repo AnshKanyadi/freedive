@@ -311,7 +311,7 @@ async fn run(a: RunArgs) -> Result<()> {
     let (user_tx, user_rx) = mpsc::channel(256);
     let (ev_tx, ev_rx) = mpsc::channel(256);
 
-    let pending: Arc<Mutex<Option<oneshot::Sender<bool>>>> = Arc::new(Mutex::new(None));
+    let pending: Pending = Arc::new(Mutex::new(Confirms::default()));
     let scripted = a.task.is_some() || a.voice_file.is_some();
 
     let outcome = Arc::new(parking_lot::Mutex::new(Outcome::default()));
@@ -684,7 +684,7 @@ fn report_json(
 /// session when the model calls `done`.
 async fn print_events(
     mut rx: mpsc::Receiver<EngineEvent>,
-    pending: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    pending: Pending,
     user: mpsc::Sender<UserInput>,
     mut task: Option<String>,
     mut session: Session,
@@ -725,8 +725,14 @@ async fn print_events(
             }
             EngineEvent::Declined(a) => eprintln!("  x  declined: {a}"),
             EngineEvent::Confirm { action, reply } => {
-                eprintln!("  ?  model wants to: {action}. allow? [y/N]");
-                *pending.lock().await = Some(reply);
+                let mut p = pending.lock().await;
+                if p.closed {
+                    eprintln!("  ?  model wants to: {action}. No one can answer, so no.");
+                    let _ = reply.send(false);
+                } else {
+                    eprintln!("  ?  model wants to: {action}. allow? [y/N]");
+                    p.reply = Some(reply);
+                }
             }
             EngineEvent::UserTookOver => {
                 eprintln!("  || you moved the mouse, agent paused. type to continue.")
@@ -771,9 +777,19 @@ async fn print_events(
     }
 }
 
+/// The confirmation waiting for a y or n from the terminal.
+#[derive(Default)]
+struct Confirms {
+    reply: Option<oneshot::Sender<bool>>,
+    /// Stdin has ended, so no answer can come.
+    closed: bool,
+}
+
+type Pending = Arc<Mutex<Confirms>>;
+
 async fn read_terminal(
     tx: mpsc::Sender<UserInput>,
-    pending: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    pending: Pending,
     metrics: Arc<Metrics>,
     stop_at_eof: bool,
 ) {
@@ -782,7 +798,7 @@ async fn read_terminal(
         // Escape pressed in this terminal arrives here as control characters.
         let line: String = line.chars().filter(|c| !c.is_control()).collect();
         let line = line.trim().to_string();
-        if let Some(reply) = pending.lock().await.take() {
+        if let Some(reply) = pending.lock().await.reply.take() {
             let yes = matches!(line.to_lowercase().as_str(), "y" | "yes");
             let _ = reply.send(yes);
             continue;
@@ -801,6 +817,14 @@ async fn read_terminal(
             }
         }
     }
+    // Nobody is left to approve anything, so say no now instead of letting
+    // the model wait out the confirmation timeout.
+    let mut p = pending.lock().await;
+    p.closed = true;
+    if let Some(reply) = p.reply.take() {
+        let _ = reply.send(false);
+    }
+    drop(p);
     if stop_at_eof {
         let _ = tx.send(UserInput::Stop).await;
     }
