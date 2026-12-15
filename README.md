@@ -63,6 +63,23 @@ freedive capture-test                # how fast can this machine capture and enc
 freedive bench                       # engine overhead with a fake model
 ```
 
+## Models
+
+Pick one with `--model provider:model` (or `FREEDIVE_MODEL`):
+
+```
+freedive run --model gemini-live                          # default, Gemini Live streaming
+freedive run --model gemini:gemini-3-flash-preview        # Gemini, one request per step
+freedive run --model openai:<model>                       # OPENAI_API_KEY
+freedive run --model openai-realtime:gpt-realtime-2       # OPENAI_API_KEY
+freedive run --model anthropic:<model>                    # ANTHROPIC_API_KEY
+freedive run --model openrouter:<vendor/model>            # OPENROUTER_API_KEY
+freedive run --model ollama:qwen2.5vl:7b                  # local, no key
+freedive run --model openai-compatible:<model> --base-url http://host:port/v1
+```
+
+The model needs to accept images. Tested end to end so far: `gemini-live` and `gemini`. The OpenAI, Realtime, Anthropic and local adapters are unit tested against the documented request and response shapes but have not been run against the live APIs yet.
+
 While it runs:
 
 - Press Escape twice anywhere to stop the agent. Held mouse buttons are released and nothing else runs.

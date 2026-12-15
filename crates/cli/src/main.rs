@@ -352,7 +352,17 @@ async fn connect_model(
             eprintln!("using {} in step mode", spec.model);
             step::spawn(m, up_rx, down_tx);
         }
-        Kind::OpenAiRealtime => bail!("openai-realtime is not wired up yet"),
+        Kind::OpenAiRealtime => {
+            eprintln!("connecting to {} ...", spec.model);
+            let m = providers::openai_realtime::Realtime::connect(
+                &spec.base_url,
+                &spec.model,
+                &key_or_fail()?,
+                &prompt,
+            )
+            .await?;
+            step::spawn(m, up_rx, down_tx);
+        }
         Kind::Mock => {
             mock::spawn(
                 MockConfig {
