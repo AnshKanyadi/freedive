@@ -127,6 +127,8 @@ struct Shared {
     last_frame_sent: Mutex<Option<Instant>>,
     /// Capture time of the newest frame handed to the model.
     sent_captured: tokio::sync::watch::Sender<Option<Instant>>,
+    /// Last time the screen changed by more than the pacer's noise floor.
+    last_change: Mutex<Option<Instant>>,
     metrics: Arc<Metrics>,
 }
 
@@ -157,6 +159,7 @@ where
         sent: AtomicU64::new(0),
         last_frame_sent: Mutex::new(None),
         sent_captured: tokio::sync::watch::channel(None).0,
+        last_change: Mutex::new(None),
         metrics,
     });
 
@@ -236,6 +239,7 @@ where
     let mut actions = 0u64;
     let mut paused_until: Option<Instant> = None;
     let mut command_at: Option<Instant> = None;
+    let mut repeat = Repeat::default();
 
     loop {
         tokio::select! {
@@ -259,7 +263,7 @@ where
                             exec: &exec_tx,
                             events: &events,
                         };
-                        let (ok, message, acted) = handle_tool(ctx, &name, &args, &mut paused_until, &mut command_at).await;
+                        let (ok, message, acted) = handle_tool(ctx, &name, &args, &mut paused_until, &mut command_at, &mut repeat).await;
                         actions += acted as u64;
                         if up.send(Uplink::ToolResult { id, name, ok, message }).await.is_err() {
                             break;
@@ -271,10 +275,12 @@ where
                 match input {
                     None | Some(UserInput::Stop) => break,
                     Some(UserInput::Text(t)) => {
-                        command_at = Some(Instant::now());
+                        let now = Instant::now();
+                        command_at = Some(now);
                         paused_until = None;
-                        // Make sure the model is looking at the screen as it is right now.
+                        // The model should read the request against the screen as it is now.
                         shared.pacer.lock().force_next();
+                        fresh_frame_after(&shared, now, cfg.result_wait).await;
                         if up.send(Uplink::Text(t)).await.is_err() {
                             break;
                         }
@@ -310,6 +316,17 @@ struct ToolCtx<'a> {
     events: &'a mpsc::Sender<EngineEvent>,
 }
 
+/// The same action repeated without changing the screen. Models tend to retry
+/// a dead click forever instead of trying something else.
+#[derive(Default)]
+struct Repeat {
+    label: Option<String>,
+    no_ops: u32,
+}
+
+/// Identical no-op actions allowed in a row before the engine refuses.
+const MAX_NO_OP_REPEATS: u32 = 2;
+
 /// Returns (ok, message for the model, whether input was performed).
 async fn handle_tool(
     ctx: ToolCtx<'_>,
@@ -317,6 +334,7 @@ async fn handle_tool(
     args: &serde_json::Value,
     paused_until: &mut Option<Instant>,
     command_at: &mut Option<Instant>,
+    repeat: &mut Repeat,
 ) -> (bool, String, bool) {
     let cmd = match Command::from_tool_call(name, args) {
         Ok(c) => c,
@@ -340,6 +358,20 @@ async fn handle_tool(
     }
 
     let label = cmd.action.to_string();
+    let guarded = !matches!(cmd.action, Action::Wait(_));
+    if guarded
+        && repeat.label.as_deref() == Some(label.as_str())
+        && repeat.no_ops >= MAX_NO_OP_REPEATS
+    {
+        return (
+            false,
+            "Not done: you already did exactly this and nothing on the screen changed. \
+             Do not repeat it, try something else."
+                .into(),
+            false,
+        );
+    }
+
     if ctx.cfg.policy.needs_confirmation(&cmd) {
         let (tx, rx) = oneshot::channel();
         let asked = ctx
@@ -383,23 +415,35 @@ async fn handle_tool(
             let _ = ctx
                 .events
                 .send(EngineEvent::Acted {
-                    action: label,
+                    action: label.clone(),
                     took,
                 })
                 .await;
             // Live models answer a tool result right away. Without a frame of
             // the new screen ahead of it, the model acts blind on the old one.
-            let mut sent = ctx.shared.sent_captured.subscribe();
-            let fresh = tokio::time::timeout(
-                ctx.cfg.result_wait,
-                sent.wait_for(|c| c.is_some_and(|c| c > now)),
-            )
-            .await;
-            if matches!(fresh, Ok(Ok(_))) {
+            if fresh_frame_after(ctx.shared, now, ctx.cfg.result_wait).await {
                 ctx.shared
                     .metrics
                     .record(Stage::ActionToFrame, now.elapsed());
-                (true, "done".into(), true)
+                let started = now.checked_sub(took).unwrap_or(now);
+                let changed = ctx.shared.last_change.lock().is_some_and(|c| c >= started);
+                if changed {
+                    *repeat = Repeat::default();
+                    return (true, "done".into(), true);
+                }
+                if repeat.label.as_deref() == Some(label.as_str()) {
+                    repeat.no_ops += 1;
+                } else {
+                    *repeat = Repeat {
+                        label: Some(label),
+                        no_ops: 1,
+                    };
+                }
+                (
+                    true,
+                    "done, but nothing on the screen changed.".into(),
+                    true,
+                )
             } else {
                 (
                     true,
@@ -422,6 +466,13 @@ async fn handle_tool(
         Ok(ExecResult::Failed(e)) => (false, e, false),
         Err(_) => (false, "input executor stopped".into(), false),
     }
+}
+
+/// Waits until a frame captured after `t` has been handed to the model.
+async fn fresh_frame_after(shared: &Shared, t: Instant, limit: Duration) -> bool {
+    let mut sent = shared.sent_captured.subscribe();
+    let fresh = tokio::time::timeout(limit, sent.wait_for(|c| c.is_some_and(|c| c > t))).await;
+    matches!(fresh, Ok(Ok(_)))
 }
 
 fn capture_loop<S: ScreenSource>(
@@ -480,6 +531,9 @@ fn capture_loop<S: ScreenSource>(
         let t1 = Instant::now();
         let change = differ.diff(&frame);
         shared.metrics.record(Stage::Diff, t1.elapsed());
+        if change.fraction() > cfg.pacer.min_change {
+            *shared.last_change.lock() = Some(captured_at);
+        }
 
         if shared
             .pacer
@@ -881,6 +935,122 @@ mod tests {
         assert_eq!(seen.last(), Some(&"result"));
         user_tx.send(UserInput::Stop).await.unwrap();
         engine.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn request_follows_a_fresh_frame() {
+        let (up_tx, mut up_rx) = mpsc::channel(64);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        let mut cfg = fast_cfg();
+        cfg.pacer.min_interval = Duration::from_millis(300);
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, _ev_rx) = mpsc::channel(64);
+        down_tx.send(Downlink::Ready).await.unwrap();
+        let engine = tokio::spawn(run(
+            cfg,
+            || Ok(SyntheticScreen::new(64, 64, 1.0)),
+            || Ok(RecordingSink::default()),
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        // Let the session's opening frame go out, so the request has to wait
+        // for a new one instead of riding on that.
+        assert!(matches!(up_rx.recv().await, Some(Uplink::Frame(_))));
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), up_rx.recv())
+            .await
+            .unwrap();
+        assert!(matches!(next, Some(Uplink::Frame(_))), "got {next:?}");
+        let next = up_rx.recv().await;
+        assert!(matches!(next, Some(Uplink::Text(_))), "got {next:?}");
+        user_tx.send(UserInput::Stop).await.unwrap();
+        drop(down_tx);
+        engine.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeating_a_no_op_action_is_refused() {
+        let (up_tx, mut up_rx) = mpsc::channel(64);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        // Clicks the same spot four times on a screen that never changes.
+        let model = tokio::spawn(async move {
+            down_tx.send(Downlink::Ready).await.unwrap();
+            let mut results = Vec::new();
+            let mut prompted = false;
+            while let Some(m) = up_rx.recv().await {
+                let call = match m {
+                    Uplink::Text(_) => {
+                        prompted = true;
+                        true
+                    }
+                    Uplink::ToolResult { ok, message, .. } => {
+                        results.push((ok, message));
+                        results.len() < 4
+                    }
+                    _ => false,
+                };
+                if prompted && call {
+                    down_tx
+                        .send(Downlink::ToolCall {
+                            id: "c".into(),
+                            name: "click".into(),
+                            args: json!({"x": 100, "y": 100}),
+                        })
+                        .await
+                        .unwrap();
+                }
+                if results.len() == 4 {
+                    return results;
+                }
+            }
+            results
+        });
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, _ev_rx) = mpsc::channel(64);
+        let engine = tokio::spawn(run(
+            fast_cfg(),
+            || Ok(SyntheticScreen::new(64, 64, 1.0)),
+            {
+                let ops = ops.clone();
+                move || {
+                    Ok(RecordingSink {
+                        shared: Some(ops),
+                        ..Default::default()
+                    })
+                }
+            },
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+        let results = tokio::time::timeout(Duration::from_secs(10), model)
+            .await
+            .unwrap()
+            .unwrap();
+        user_tx.send(UserInput::Stop).await.unwrap();
+        engine.await.unwrap().unwrap();
+
+        assert!(results[0].0 && results[0].1.contains("nothing on the screen changed"));
+        assert!(results[1].0);
+        assert!(!results[2].0 && results[2].1.contains("try something else"));
+        assert!(!results[3].0);
+        let clicks = ops
+            .lock()
+            .iter()
+            .filter(|o| matches!(o, InputOp::Click(..)))
+            .count();
+        assert_eq!(clicks, 2);
     }
 
     #[test]

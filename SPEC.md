@@ -109,6 +109,7 @@ Every action tool also takes `sensitive: bool`. The system prompt tells the mode
 - **User override.** Before each action the executor reads the cursor. If it is more than 4 px from where the engine last put it, the user moved the mouse. The agent pauses for 3 s (configurable) and the model is told "user took control".
 - **Confirmation.** `sensitive: true`, or a key combo on the local deny list (`cmd+q`, `cmd+delete`, `cmd+backspace`, `ctrl+alt+delete`, ...), waits for the user to approve in the terminal. Later this moves to an overlay.
 - **Kill switch.** Ctrl+C in the terminal now. A global hotkey (double Escape) in milestone 2.
+- **No-op loops.** When an action leaves the screen unchanged, the tool result says so. The same action after two such no-ops in a row is refused and the model is told to try something else. `wait` is exempt.
 - **Privacy.** `--mask "1Password" --mask "Messages"` blacks out windows of those apps. Masking happens on the downscaled buffer right before JPEG, so unmasked pixels never exist in anything sent.
 
 ### 3.7 Model adapters
@@ -123,7 +124,7 @@ Downlink: Ready | ToolCall{id, name, args} | Transcript(str) | TurnDone | Error(
 | Adapter | Milestone | Transport |
 |---|---|---|
 | `mock` | 1 | in process, scripted, for tests and engine benchmarks |
-| `gemini` | 1 | Gemini Live websocket, `realtimeInput` for frames, audio and text, `toolCall` / `toolResponse` |
+| `gemini` | 1 | Gemini Live websocket. The latest frame rides on the next message: in `functionResponse.parts` of a `toolResponse`, or as a `clientContent` turn with the user's request. Frames sent as `realtimeInput` are taken in concurrently, so the model answers before it has seen them. |
 | `openai` | 3 | Realtime websocket, frames as `input_image` items |
 | `local` | 3 | OpenAI compatible chat endpoint (llama.cpp, vLLM) in step mode |
 
