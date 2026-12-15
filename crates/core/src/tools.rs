@@ -99,8 +99,16 @@ pub const TOOLS: &[ToolSpec] = &[
         params: &[
             X,
             Y,
-            opt("dy", ParamType::Integer, "Vertical wheel ticks."),
-            opt("dx", ParamType::Integer, "Horizontal wheel ticks."),
+            opt(
+                "dy",
+                ParamType::Integer,
+                "Vertical wheel ticks, not pixels. 5 is about half a screen, at most 15.",
+            ),
+            opt(
+                "dx",
+                ParamType::Integer,
+                "Horizontal wheel ticks, not pixels, at most 15.",
+            ),
         ],
     },
     ToolSpec {
@@ -152,7 +160,8 @@ press_keys needs sensitive=true too.
 check that the last action did what you expected, and if it did not, try something else. If the \
 screen is still loading, call wait.
 - Prefer keyboard shortcuts to clicking when they exist ({shortcuts}). Only click on things you can \
-see in the latest screenshot.
+see in the latest screenshot. If it is off screen, scroll a few ticks at a time, or on a long \
+page use the find shortcut to jump to its text.
 - Open apps by name with the launcher shortcut, never by clicking icons in the Dock or taskbar. \
 They are small and look alike, and a near miss opens the wrong app.
 - Keep spoken replies short. Act first, talk after.

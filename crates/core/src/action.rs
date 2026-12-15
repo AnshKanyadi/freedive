@@ -283,8 +283,8 @@ impl Command {
             "press_keys" => Action::PressKeys(KeyCombo::parse(&string(args, "keys")?)?),
             "scroll" => Action::Scroll {
                 at: point(args, "x", "y")?,
-                dx: args.get("dx").and_then(Value::as_f64).unwrap_or(0.0) as i32,
-                dy: args.get("dy").and_then(Value::as_f64).unwrap_or(0.0) as i32,
+                dx: ticks(args, "dx"),
+                dy: ticks(args, "dy"),
             },
             "move_mouse" => Action::MoveMouse(point(args, "x", "y")?),
             "drag" => Action::Drag {
@@ -344,10 +344,33 @@ fn same_combo(a: &KeyCombo, b: &KeyCombo) -> bool {
     key_eq && a.mods.len() == b.mods.len() && a.mods.iter().all(|m| b.has(*m))
 }
 
+/// Most wheel ticks one scroll may send. Models sometimes ask for hundreds,
+/// meaning pixels, which jumps a page to its end.
+pub const MAX_SCROLL_TICKS: i32 = 15;
+
+fn ticks(args: &Value, key: &str) -> i32 {
+    let t = args.get(key).and_then(Value::as_f64).unwrap_or(0.0) as i32;
+    t.clamp(-MAX_SCROLL_TICKS, MAX_SCROLL_TICKS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn huge_scrolls_are_capped() {
+        let c = Command::from_tool_call("scroll", &json!({"x": 1, "y": 1, "dy": 400, "dx": -90}))
+            .unwrap();
+        assert!(matches!(
+            c.action,
+            Action::Scroll {
+                dx: -15,
+                dy: 15,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn parses_combos() {
