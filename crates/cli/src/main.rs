@@ -134,6 +134,8 @@ struct CaptureArgs {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // tokio-tungstenite is built without a default TLS crypto backend, so pick one.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Run(a) => run(a).await,
