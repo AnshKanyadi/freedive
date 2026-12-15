@@ -465,6 +465,8 @@ struct ToolCtx<'a> {
 struct Repeat {
     label: Option<String>,
     no_ops: u32,
+    /// `done` was already pushed back once since the screen last changed.
+    doubted_done: bool,
 }
 
 /// Identical no-op actions allowed in a row before the engine refuses.
@@ -486,6 +488,19 @@ async fn handle_tool(
     };
 
     if let Action::Done(summary) = &cmd.action {
+        // Models often claim success right after a click that missed. One push
+        // back makes them look again; a second done is taken at its word.
+        if repeat.no_ops > 0 && !repeat.doubted_done {
+            repeat.doubted_done = true;
+            return (
+                false,
+                "Not finished: your last action changed nothing on the screen, so it \
+                 probably did not work. Look at the screen and try another way. If the \
+                 task really is complete, call done again."
+                    .into(),
+                false,
+            );
+        }
         save_trace(ctx.cfg, ctx.events, rec).await;
         let _ = ctx
             .events
@@ -600,6 +615,7 @@ async fn handle_tool(
                     *repeat = Repeat {
                         label: Some(label),
                         no_ops: 1,
+                        doubted_done: repeat.doubted_done,
                     };
                 }
                 (
@@ -1304,6 +1320,72 @@ mod tests {
         user_tx.send(UserInput::Stop).await.unwrap();
         drop(down_tx);
         engine.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn done_right_after_a_missed_click_is_pushed_back_once() {
+        let (up_tx, mut up_rx) = mpsc::channel(64);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        let model = tokio::spawn(async move {
+            down_tx.send(Downlink::Ready).await.unwrap();
+            let mut calls = vec![
+                ("click", json!({"x": 100, "y": 100})),
+                ("done", json!({"summary": "clicked it"})),
+                ("done", json!({"summary": "clicked it"})),
+            ]
+            .into_iter();
+            let mut results = Vec::new();
+            while let Some(m) = up_rx.recv().await {
+                match m {
+                    Uplink::Text(_) => {}
+                    Uplink::ToolResult { ok, message, .. } => results.push((ok, message)),
+                    _ => continue,
+                }
+                let Some((name, args)) = calls.next() else {
+                    break;
+                };
+                down_tx
+                    .send(Downlink::ToolCall {
+                        id: "c".into(),
+                        name: name.into(),
+                        args,
+                    })
+                    .await
+                    .unwrap();
+            }
+            results
+        });
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let mut cfg = fast_cfg();
+        cfg.pacer.min_change = 0.3;
+        let engine = tokio::spawn(run(
+            cfg,
+            || Ok(SyntheticScreen::new(64, 64, 1.0)),
+            || Ok(RecordingSink::default()),
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(10), ev_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if matches!(ev, EngineEvent::TaskDone(_)) {
+                break;
+            }
+        }
+        user_tx.send(UserInput::Stop).await.unwrap();
+        engine.await.unwrap().unwrap();
+        let results = model.await.unwrap();
+        assert!(results[0].1.contains("nothing on the screen changed"));
+        assert!(!results[1].0 && results[1].1.contains("Not finished"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
