@@ -336,6 +336,29 @@ fn key(k: &FKey) -> Result<enigo::Key, String> {
     })
 }
 
+/// Posted events are applied asynchronously, and enigo places button events at
+/// the cursor position the OS reports. Clicking right after a move would land
+/// on the old position, so wait until the move has been applied.
+fn wait_for_cursor(e: &Enigo, x: i32, y: i32) -> Result<(), String> {
+    const LIMIT: Duration = Duration::from_millis(100);
+    let start = std::time::Instant::now();
+    loop {
+        if let Ok((cx, cy)) = e.location() {
+            if (cx - x).abs() <= 1 && (cy - y).abs() <= 1 {
+                return Ok(());
+            }
+            if start.elapsed() > LIMIT {
+                return Err(format!(
+                    "cursor did not reach {x},{y} (it is at {cx},{cy}), nothing was clicked"
+                ));
+            }
+        } else if start.elapsed() > LIMIT {
+            return Err("cannot read the cursor position".into());
+        }
+        thread::sleep(Duration::from_micros(200));
+    }
+}
+
 impl InputSink for NativeInput {
     fn cursor(&mut self) -> Option<(i32, i32)> {
         self.enigo.location().ok()
@@ -345,7 +368,10 @@ impl InputSink for NativeInput {
         let e = &mut self.enigo;
         let err = |x: enigo::InputError| x.to_string();
         match op {
-            InputOp::MoveTo(x, y) => e.move_mouse(*x, *y, Coordinate::Abs).map_err(err),
+            InputOp::MoveTo(x, y) => {
+                e.move_mouse(*x, *y, Coordinate::Abs).map_err(err)?;
+                wait_for_cursor(e, *x, *y)
+            }
             InputOp::Click(b, n) => {
                 for _ in 0..*n {
                     e.button(button(*b), Direction::Click).map_err(err)?;
