@@ -42,7 +42,7 @@ impl SyntheticScreen {
     pub fn new(width: u32, height: u32, scale: f32) -> Self {
         let mut base = vec![0u8; (width * height * 4) as usize];
         // Some texture so JPEG has real work to do.
-        for (i, px) in base.chunks_exact_mut(4).enumerate() {
+        for (i, px) in base.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (i as u32 % width) as u8;
             let y = (i as u32 / width) as u8;
             px.copy_from_slice(&[x, y, x ^ y, 255]);

@@ -125,7 +125,7 @@ fn fill_black(buf: &mut [u8], width: u32, r: Rect) {
     for y in r.y as usize..r.bottom() as usize {
         let row = y * stride;
         let line = &mut buf[row + r.x as usize * 4..row + r.right() as usize * 4];
-        for px in line.chunks_exact_mut(4) {
+        for px in line.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[0, 0, 0, 255]);
         }
     }
