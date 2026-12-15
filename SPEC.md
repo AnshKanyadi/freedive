@@ -214,7 +214,7 @@ On a request with a trace, each step first waits for the screen to settle (no mo
 Traces contain typed text and 32 column thumbnails of the screen, which is why replay is opt in. `freedive bench --replay` runs tasks with it and deletes the trace of any attempt that fails its check. Measured as first attempt versus replayed attempts.
 
 **M7: menu bar**
-Tray app (cross platform tray crate) with start, stop, push to talk, the current step and confirmation prompts. Same engine and config as the CLI.
+`freedive tray` (tray-icon and tao, `tray` cargo feature, on by default). The menu shows the current status and has New request, Listen (voice), Allow, Deny, Stop, Replay finished requests and Quit. Each request runs as a child `freedive run --json-events --task ...` (or `--voice` for Listen), so the tray uses the same engine, permissions, kill switch and replay as the CLI, and a crash in a session cannot take the menu down. `--json-events` prints one JSON object per engine event on stdout. The tray answers confirmations by writing `y` or `n` to the child's stdin and stops it with `/quit`, ending it after 5 s if it does not exit. Text entry and the allow prompt use native dialogs (AppleScript, PowerShell, zenity) rather than a GUI toolkit. Session logs go to `~/.freedive/tray.log`. On Linux the build needs the GTK 3 and appindicator development packages; `--no-default-features --features native` builds without the tray.
 
 **M8: background mode**
 Act inside one target app without moving the user's mouse: accessibility actions (press, focus, set value) on macOS AX, Windows UI Automation and Linux AT-SPI, falling back to pointer input when an element has no accessible action. Capture limited to that app's windows.

@@ -63,6 +63,14 @@ freedive capture-test                # how fast can this machine capture and enc
 freedive bench                       # engine overhead with a fake model
 ```
 
+## Menu bar
+
+```
+freedive tray
+```
+
+Puts an icon in the menu bar. Choose New request to type one, or Listen to talk. Actions that need your approval pop up an Allow or Deny prompt. Stop ends the current request, and double Escape still works.
+
 ## Models
 
 Pick one with `--model provider:model` (or `FREEDIVE_MODEL`):

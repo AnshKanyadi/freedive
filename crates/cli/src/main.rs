@@ -5,6 +5,7 @@ mod gemini;
 #[cfg(feature = "native")]
 mod native;
 mod providers;
+mod tray;
 #[cfg(feature = "native")]
 mod voice;
 
@@ -45,6 +46,20 @@ enum Cmd {
     CaptureTest(CaptureArgs),
     /// Check permissions and setup.
     Doctor,
+    /// Menu bar app: type or speak requests, allow actions, stop.
+    #[cfg(feature = "tray")]
+    Tray(TrayCliArgs),
+}
+
+#[cfg(feature = "tray")]
+#[derive(Args)]
+struct TrayCliArgs {
+    /// Model for requests, as for run.
+    #[arg(long, env = "FREEDIVE_MODEL", default_value = "gemini-live")]
+    model: String,
+    /// Start with replay of finished requests turned on.
+    #[arg(long)]
+    replay: bool,
 }
 
 #[derive(Args, Clone)]
@@ -136,6 +151,10 @@ struct RunArgs {
     /// Folder for replay traces.
     #[arg(long, value_name = "DIR")]
     traces: Option<std::path::PathBuf>,
+    /// Print engine events to stdout as JSON lines, for a controlling app
+    /// such as the menu bar. Answers to confirmations are read from stdin as y or n.
+    #[arg(long)]
+    json_events: bool,
     /// Write how the session ended and its timings to this file as JSON.
     #[arg(long, value_name = "FILE")]
     report: Option<std::path::PathBuf>,
@@ -201,6 +220,11 @@ async fn main() {
         Cmd::Bench(a) => bench(a).await,
         Cmd::CaptureTest(a) => capture_test(a),
         Cmd::Doctor => doctor(),
+        #[cfg(feature = "tray")]
+        Cmd::Tray(a) => tray::run(tray::TrayArgs {
+            model: a.model,
+            replay: a.replay,
+        }),
     };
     // A pending terminal read cannot be cancelled and would keep the runtime
     // from shutting down, so leave without waiting for it.
@@ -310,6 +334,7 @@ async fn run(a: RunArgs) -> Result<()> {
         a.task.clone(),
         Session {
             stop_on_done: scripted,
+            json: a.json_events,
             on_ready,
             speech,
             outcome: outcome.clone(),
@@ -491,6 +516,7 @@ type SpeechOut = Arc<dyn Fn(Option<(&[i16], u32)>) + Send + Sync>;
 struct Session {
     /// Scripted runs end when the model calls `done`.
     stop_on_done: bool,
+    json: bool,
     on_ready: Option<Box<dyn FnOnce() + Send>>,
     speech: Option<SpeechOut>,
     outcome: Arc<parking_lot::Mutex<Outcome>>,
@@ -502,6 +528,31 @@ fn default_traces_dir() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     home.join(".freedive").join("traces")
+}
+
+/// The machine readable form of an event, None for audio.
+fn event_json(ev: &EngineEvent) -> Option<serde_json::Value> {
+    Some(match ev {
+        EngineEvent::Ready => json!({ "type": "ready" }),
+        EngineEvent::Transcript(t) => json!({ "type": "transcript", "text": t }),
+        EngineEvent::Acted { action, took } => {
+            json!({ "type": "acted", "action": action, "ms": took.as_secs_f64() * 1000.0 })
+        }
+        EngineEvent::Declined(a) => json!({ "type": "declined", "action": a }),
+        EngineEvent::Confirm { action, .. } => json!({ "type": "confirm", "action": action }),
+        EngineEvent::UserTookOver => json!({ "type": "took_over" }),
+        EngineEvent::TaskDone(s) => json!({ "type": "done", "summary": s }),
+        EngineEvent::Error(e) => json!({ "type": "error", "message": e }),
+        EngineEvent::Killed => json!({ "type": "killed" }),
+        EngineEvent::Replayed {
+            steps,
+            finished,
+            reason,
+            ..
+        } => json!({ "type": "replayed", "steps": steps, "finished": finished, "reason": reason }),
+        EngineEvent::Learned { steps, .. } => json!({ "type": "learned", "steps": steps }),
+        EngineEvent::Speech { .. } | EngineEvent::Interrupted => return None,
+    })
 }
 
 #[derive(Debug, Default)]
@@ -562,6 +613,11 @@ async fn print_events(
 ) {
     let scripted = session.stop_on_done;
     while let Some(ev) = rx.recv().await {
+        if session.json {
+            if let Some(v) = event_json(&ev) {
+                println!("{v}");
+            }
+        }
         match ev {
             EngineEvent::Ready => {
                 eprintln!("[ready]");
@@ -583,6 +639,7 @@ async fn print_events(
                     s(None);
                 }
             }
+            EngineEvent::Transcript(t) if session.json => eprintln!("model: {t}"),
             EngineEvent::Transcript(t) => println!("model: {t}"),
             EngineEvent::Acted { action, took } => {
                 eprintln!("  -> {action} ({:.1} ms)", took.as_secs_f64() * 1000.0)

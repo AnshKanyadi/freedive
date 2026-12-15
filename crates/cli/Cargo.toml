@@ -16,11 +16,15 @@ parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde_json = "1.0.157"
+tao = { version = "0.38.0", optional = true }
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 toml = "0.9"
+tray-icon = { version = "0.28.0", optional = true }
 xcap = { version = "0.10.1", optional = true }
 
 [features]
-default = ["native"]
+default = ["native", "tray"]
+# Menu bar app. On Linux it needs the GTK 3 and xdo development packages.
+tray = ["native", "dep:tray-icon", "dep:tao"]
 native = ["dep:xcap", "dep:enigo", "dep:cpal"]
