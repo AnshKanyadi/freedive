@@ -11,7 +11,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A release made locally with scripts/sign-macos.sh already holds a notarized
+  # build, which an unsigned one from here must not replace.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.release.outputs.exists }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
   macos:
+    needs: check
+    if: needs.check.outputs.exists != 'true'
     runs-on: macos-latest
     env:
       # A step cannot test its own env in its if, so the check lives here.
