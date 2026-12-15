@@ -204,15 +204,18 @@ Global double Escape stops the session from any app: clears the action queue, re
 Mic input (cpal, 16 kHz PCM16, 20 ms chunks) streamed to live adapters, model audio played back. An energy detector (`core/src/audio.rs`) sends only speech, with 200 ms of pre-roll, and marks its end after 700 ms of quiet. The mic is gated while the speaker plays, so the model does not hear itself without echo cancellation. When speech starts the engine forces a fresh frame, and the Gemini adapter sends that frame as video once, because a spoken request has no message to attach it to and lasts long enough for the image to be taken in first. `--voice-file` feeds a WAV through the same path in real time. Step mode adapters get voice later through a speech to text pass.
 
 **M5: measured**
-`tasks/*.toml`: harmless tasks, each a request, a timeout, an optional start state (`[setup] app` and `url`, opened with `open -a`) and a `[check]` on the end state (`front_app`, `url_contains` for Safari and Chrome, `finder_window`). `freedive bench --tasks` runs every attempt as a fresh `freedive run --task --report` process, so each gets a clean session and the kill switch, then checks the desktop with AppleScript. A pass needs both the model calling `done` and the check holding. It prints pass rate, median time, actions, command to first action and think time per task, and appends one JSON line per attempt to `--out`. Double Escape during an attempt stops the whole benchmark. Published numbers go in the README with the commit, model and machine they came from. Checks are macOS only for now (M8).
+`tasks/*.toml`: harmless tasks, each a request, a timeout, an optional start state (`[setup] app` and `url`, opened with `open -a`) and a `[check]` on the end state (`front_app`, `url_contains` for Safari and Chrome, `finder_window`). `freedive bench --tasks` runs every attempt as a fresh `freedive run --task --report` process, so each gets a clean session and the kill switch, then checks the desktop with AppleScript. A pass needs both the model calling `done` and the check holding. It prints pass rate, median time, actions, command to first action and think time per task, and appends one JSON line per attempt to `--out`. Double Escape during an attempt stops the whole benchmark. Published numbers go in the README with the commit, model and machine they came from. Checks are macOS only for now (M9).
 
-**M6: menu bar**
+**M6: replay**
+A task that worked once runs again without the model. Each successful run is saved as a trace: per step the action, a hash of the tiles of the frame it acted on, and the set of tiles that changed after it. On replay, a step runs only when the current frame matches its recorded tiles (outside masked and fast changing regions), and after it the tiles that changed must overlap the recorded set. The first mismatch hands the session back to the model at that point, with the request and the steps done so far. Steps the model marked sensitive are never replayed without confirmation. Works in any app because the check is on pixels, not a DOM. Measured with `freedive bench --runs` as first run versus replayed run time.
+
+**M7: menu bar**
 Tray app (cross platform tray crate) with start, stop, push to talk, the current step and confirmation prompts. Same engine and config as the CLI.
 
-**M7: background mode**
+**M8: background mode**
 Act inside one target app without moving the user's mouse: accessibility actions (press, focus, set value) on macOS AX, Windows UI Automation and Linux AT-SPI, falling back to pointer input when an element has no accessible action. Capture limited to that app's windows.
 
-**M8: Windows and Linux**
+**M9: Windows and Linux**
 Verified capture, input and permissions checks on Windows 11 and a Wayland plus an X11 Linux desktop. CI builds and tests on all three.
 
 **Later**
