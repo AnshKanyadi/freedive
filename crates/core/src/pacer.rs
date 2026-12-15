@@ -4,6 +4,10 @@ use std::time::{Duration, Instant};
 pub struct PacerConfig {
     /// Hard floor between two sent frames. Gemini Live accepts about 1 fps.
     pub min_interval: Duration,
+    /// Lower floor for the first frame after one of our actions. That frame is
+    /// what the model waits on before its next step, so it should not sit out
+    /// the idle rate limit.
+    pub action_interval: Duration,
     /// How long the screen must stay still before a changed frame counts as settled.
     pub settle: Duration,
     /// If the screen never settles (video, spinners), send anyway after this long.
@@ -18,6 +22,7 @@ impl Default for PacerConfig {
     fn default() -> Self {
         Self {
             min_interval: Duration::from_millis(1000),
+            action_interval: Duration::from_millis(250),
             settle: Duration::from_millis(120),
             max_wait: Duration::from_millis(2000),
             min_change: 0.0005,
@@ -85,9 +90,14 @@ impl Pacer {
             self.pending_since.get_or_insert(now);
         }
 
+        let floor = if self.action_at.is_some() {
+            self.cfg.action_interval.min(self.cfg.min_interval)
+        } else {
+            self.cfg.min_interval
+        };
         let rate_ok = self
             .last_sent
-            .is_none_or(|t| now.duration_since(t) >= self.cfg.min_interval);
+            .is_none_or(|t| now.duration_since(t) >= floor);
         if !rate_ok {
             return Decision::Skip;
         }
@@ -144,6 +154,7 @@ mod tests {
     fn pacer() -> (Pacer, Instant) {
         let cfg = PacerConfig {
             min_interval: ms(500),
+            action_interval: ms(200),
             settle: ms(100),
             max_wait: ms(1000),
             min_change: 0.0,
@@ -206,6 +217,16 @@ mod tests {
         assert_eq!(p.on_frame(t + ms(650), 0.0), Decision::Skip);
         assert_eq!(p.on_frame(t + ms(1100), 0.0), Decision::Send);
         assert!(!p.action_pending());
+    }
+
+    #[test]
+    fn frame_after_action_skips_the_idle_rate_limit() {
+        let (mut p, t) = pacer();
+        p.on_frame(t, 0.0);
+        p.on_action(t + ms(50));
+        p.on_frame(t + ms(60), 0.3);
+        assert_eq!(p.on_frame(t + ms(150), 0.0), Decision::Skip);
+        assert_eq!(p.on_frame(t + ms(200), 0.0), Decision::Send);
     }
 
     #[test]

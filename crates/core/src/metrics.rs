@@ -13,18 +13,21 @@ pub enum Stage {
     /// Frame sent to tool call received.
     Think,
     Execute,
+    /// Action done to the next frame handed to the model.
+    ActionToFrame,
     /// User finished a request to first input event.
     CommandToAction,
 }
 
 impl Stage {
-    pub const ALL: [Stage; 7] = [
+    pub const ALL: [Stage; 8] = [
         Stage::Capture,
         Stage::Diff,
         Stage::Encode,
         Stage::FrameAge,
         Stage::Think,
         Stage::Execute,
+        Stage::ActionToFrame,
         Stage::CommandToAction,
     ];
 
@@ -36,6 +39,7 @@ impl Stage {
             Stage::FrameAge => "frame age",
             Stage::Think => "model think",
             Stage::Execute => "execute",
+            Stage::ActionToFrame => "action to frame",
             Stage::CommandToAction => "command to action",
         }
     }

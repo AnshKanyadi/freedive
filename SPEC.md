@@ -25,7 +25,8 @@ Streaming model APIs do not accept real video today. Gemini Live takes individua
 The win is **choosing the right frame and sending it at the right moment**:
 
 - Do not send frames on a fixed timer. Send when the screen has changed and then **settled** (stopped changing for a short window, default 120 ms).
-- Right after the engine performs an action, the next settled frame is the most valuable frame in the session. It goes out at the earliest moment the rate limit allows.
+- Right after the engine performs an action, the next settled frame is the most valuable frame in the session. It goes out at the earliest moment the rate limit allows, under a shorter floor (`action_interval`, default 250 ms) than the idle one.
+- The tool result for an action is held until that frame has been sent (at most `result_wait`, default 3 s). Live models answer a tool result immediately, so without this they plan the next step on the old screen.
 - If nothing changed, send nothing. Static screens cost zero tokens.
 - If the screen keeps changing (video, animation), send at most every `max_wait` so the model is not starved.
 
@@ -142,6 +143,7 @@ Histograms (p50, p90, p99) per stage: capture, diff, encode, model think, execut
 
 ```
 freefall run [--model gemini] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
+             [--task "request"] [--timeout SECONDS]   # scripted: send one request, end on done or timeout
 freefall bench [--frames 600] [--width 2560 --height 1440]
 freefall capture-test [--seconds 5]      # capture, diff and encode timings on this machine
 freefall doctor                          # permissions and environment check

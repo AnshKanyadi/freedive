@@ -50,6 +50,8 @@ pub struct EngineConfig {
     pub override_px: i32,
     pub override_pause: Duration,
     pub confirm_timeout: Duration,
+    /// Longest an action's tool result waits for a frame that shows its effect.
+    pub result_wait: Duration,
 }
 
 impl Default for EngineConfig {
@@ -63,6 +65,7 @@ impl Default for EngineConfig {
             override_px: 4,
             override_pause: Duration::from_secs(3),
             confirm_timeout: Duration::from_secs(60),
+            result_wait: Duration::from_secs(3),
         }
     }
 }
@@ -122,6 +125,8 @@ struct Shared {
     captured: AtomicU64,
     sent: AtomicU64,
     last_frame_sent: Mutex<Option<Instant>>,
+    /// Capture time of the newest frame handed to the model.
+    sent_captured: tokio::sync::watch::Sender<Option<Instant>>,
     metrics: Arc<Metrics>,
 }
 
@@ -151,6 +156,7 @@ where
         captured: AtomicU64::new(0),
         sent: AtomicU64::new(0),
         last_frame_sent: Mutex::new(None),
+        sent_captured: tokio::sync::watch::channel(None).0,
         metrics,
     });
 
@@ -381,7 +387,27 @@ async fn handle_tool(
                     took,
                 })
                 .await;
-            (true, "done".into(), true)
+            // Live models answer a tool result right away. Without a frame of
+            // the new screen ahead of it, the model acts blind on the old one.
+            let mut sent = ctx.shared.sent_captured.subscribe();
+            let fresh = tokio::time::timeout(
+                ctx.cfg.result_wait,
+                sent.wait_for(|c| c.is_some_and(|c| c > now)),
+            )
+            .await;
+            if matches!(fresh, Ok(Ok(_))) {
+                ctx.shared
+                    .metrics
+                    .record(Stage::ActionToFrame, now.elapsed());
+                (true, "done".into(), true)
+            } else {
+                (
+                    true,
+                    "done, but no new screenshot yet. Check the screen before the next step."
+                        .into(),
+                    true,
+                )
+            }
         }
         Ok(ExecResult::UserMoved) => {
             *paused_until = Some(Instant::now() + ctx.cfg.override_pause);
@@ -519,9 +545,11 @@ async fn encode_loop(
                     .metrics
                     .record(Stage::FrameAge, out.captured_at.elapsed());
                 *shared.last_frame_sent.lock() = Some(Instant::now());
+                let captured_at = out.captured_at;
                 if up.send(Uplink::Frame(Arc::new(out))).await.is_err() {
                     break;
                 }
+                shared.sent_captured.send_replace(Some(captured_at));
                 shared.sent.fetch_add(1, Ordering::Relaxed);
             }
             Err(e) => {
@@ -583,6 +611,7 @@ mod tests {
             capture_hz: 120,
             pacer: PacerConfig {
                 min_interval: Duration::from_millis(20),
+                action_interval: Duration::from_millis(20),
                 settle: Duration::from_millis(10),
                 max_wait: Duration::from_millis(200),
                 min_change: 0.0005,
@@ -779,6 +808,79 @@ mod tests {
         user_tx.send(UserInput::Stop).await.unwrap();
         engine.await.unwrap().unwrap();
         assert!(ops.lock().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tool_result_follows_a_fresh_frame() {
+        let screen = SyntheticScreen::new(64, 64, 1.0);
+        let pokes = screen.pokes.clone();
+        let (up_tx, mut up_rx) = mpsc::channel(64);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        // A model that clicks once and records what it is sent afterwards.
+        let model = tokio::spawn(async move {
+            down_tx.send(Downlink::Ready).await.unwrap();
+            let mut prompted = false;
+            let mut after_call = Vec::new();
+            let mut called = false;
+            while let Some(m) = up_rx.recv().await {
+                match m {
+                    Uplink::Text(_) => prompted = true,
+                    Uplink::Frame(_) if prompted && !called => {
+                        called = true;
+                        down_tx
+                            .send(Downlink::ToolCall {
+                                id: "1".into(),
+                                name: "click".into(),
+                                args: json!({"x": 1, "y": 1}),
+                            })
+                            .await
+                            .unwrap();
+                    }
+                    Uplink::Frame(_) if called => after_call.push("frame"),
+                    Uplink::ToolResult { .. } => {
+                        after_call.push("result");
+                        return after_call;
+                    }
+                    _ => {}
+                }
+            }
+            after_call
+        });
+
+        let mut cfg = fast_cfg();
+        // Slow enough that an unchanged screen cannot slip a frame in by accident.
+        cfg.pacer.min_interval = Duration::from_millis(100);
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let engine = tokio::spawn(run(
+            cfg,
+            move || Ok(screen),
+            || Ok(RecordingSink::default()),
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        tokio::spawn(async move {
+            while let Some(ev) = ev_rx.recv().await {
+                if matches!(ev, EngineEvent::Acted { .. }) {
+                    pokes.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+
+        let seen = tokio::time::timeout(Duration::from_secs(5), model)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(seen.first(), Some(&"frame"), "got {seen:?}");
+        assert_eq!(seen.last(), Some(&"result"));
+        user_tx.send(UserInput::Stop).await.unwrap();
+        engine.await.unwrap().unwrap();
     }
 
     #[test]

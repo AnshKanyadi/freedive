@@ -54,6 +54,9 @@ struct Tuning {
     /// Minimum milliseconds between frames sent to the model.
     #[arg(long, default_value_t = 1000)]
     min_interval_ms: u64,
+    /// Minimum milliseconds before the first frame after an action.
+    #[arg(long, default_value_t = 250)]
+    action_interval_ms: u64,
     /// Milliseconds the screen must be still before a frame counts as settled.
     #[arg(long, default_value_t = 120)]
     settle_ms: u64,
@@ -64,6 +67,7 @@ impl Tuning {
         EngineConfig {
             pacer: PacerConfig {
                 min_interval: Duration::from_millis(self.min_interval_ms),
+                action_interval: Duration::from_millis(self.action_interval_ms),
                 settle: Duration::from_millis(self.settle_ms),
                 ..Default::default()
             },
