@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="t d">
+  <title id="t">freedive, an open source alternative to OpenAI's Skydive</title>
+  <desc id="d">Source: Skydive Closed, inside the ChatGPT app, freedive Open source, MIT; Models: Skydive OpenAI, freedive Gemini, OpenAI, Anthropic, OpenRouter, local models; Cost: Skydive ChatGPT Pro or Business, weekly cap, freedive Your own API keys, no cap, free tiers work; Platforms: Skydive macOS, Windows announced, freedive macOS, with Windows and Linux in preview; Sees, hears and acts live: Skydive Yes, freedive Yes; Replays a finished task without the model: Skydive Not announced, freedive Yes</desc>
+  <rect width="1280" height="640" rx="22" fill="#0a1120"/>
+  <text x="40" y="64" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="34" fill="#eaf1fc" font-weight="800">freedive</text>
+  <text x="40" y="98" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="17" fill="#8ea6c7">An open source alternative to OpenAI's Skydive. Real-time computer use with any model.</text>
+  <text x="400" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#6f8bb3" font-weight="600">Skydive</text>
+  <text x="800" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#338ced" font-weight="700">freedive</text>
+  <rect x="784" y="164" width="456" height="372" rx="12" fill="#0f1b33"/>
+  <line x1="40" y1="166" x2="1240" y2="166" stroke="#1d2b44" stroke-width="1"/>
+  <text x="40" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#8ea6c7">Source</text>
+  <text x="400" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc">Closed, inside the ChatGPT app</text>
+  <text x="800" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" font-weight="600">Open source, MIT</text>
+  <line x1="40" y1="228" x2="1240" y2="228" stroke="#1d2b44" stroke-width="1"/>
+  <text x="40" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#8ea6c7">Models</text>
+  <text x="400" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc">OpenAI</text>
+  <text x="800" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" font-weight="600">Gemini, OpenAI, Anthropic, OpenRouter, local models</text>
+  <line x1="40" y1="290" x2="1240" y2="290" stroke="#1d2b44" stroke-width="1"/>
+  <text x="40" y="324" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#8ea6c7">Cost</text>
+  <text x="400" y="324" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc">ChatGPT Pro or Business, weekly cap</text>
+  <text x="800" y="324" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" font-weight="600">Your own API keys, no cap, free tiers work</text>
+  <line x1="40" y1="352" x2="1240" y2="352" stroke="#1d2b44" stroke-width="1"/>
+  <text x="40" y="386" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#8ea6c7">Platforms</text>
+  <text x="400" y="386" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc">macOS, Windows announced</text>
+  <text x="800" y="386" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" font-weight="600">macOS, with Windows and Linux in preview</text>
+  <line x1="40" y1="414" x2="1240" y2="414" stroke="#1d2b44" stroke-width="1"/>
+  <text x="40" y="448" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#8ea6c7">Sees, hears and acts live</text>
+  <text x="400" y="448" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc">Yes</text>
+  <text x="800" y="448" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" font-weight="600">Yes</text>
+  <line x1="40" y1="476" x2="1240" y2="476" stroke="#1d2b44" stroke-width="1"/>
+  <text x="40" y="510" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#8ea6c7">Replays a finished task without the model</text>
+  <text x="400" y="510" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc">Not announced</text>
+  <text x="800" y="510" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" font-weight="600">Yes</text>
+  <text x="40" y="586" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3">Skydive details as announced on December 14, 2026 and reported by TechCrunch and CNBC. freedive is not affiliated with OpenAI.</text>
+</svg>

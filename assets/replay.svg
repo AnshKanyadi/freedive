@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="406" viewBox="0 0 1280 406" role="img" aria-labelledby="t d">
+  <title id="t">Replay: the second time is faster</title>
+  <desc id="d">Open Downloads in Finder: 2.9 s with the model, 1.3 s on replay; Open Calendar: 5.5 s with the model, 2.8 s on replay; Search Wikipedia: 12.0 s with the model, 2.9 s on replay</desc>
+  <rect width="1280" height="406" rx="22" fill="#0a1120"/>
+  <text x="40" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" fill="#eaf1fc" font-weight="700">Replay: the second time is faster</text>
+  <text x="40" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8ea6c7">A request that finished once runs again from its saved steps, checked against the screen, with no model call.</text>
+  <rect x="900" y="40" width="14" height="14" rx="3" fill="#e76624"/>
+  <text x="922" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#8ea6c7">with the model</text>
+  <rect x="1060" y="40" width="14" height="14" rx="3" fill="#338ced"/>
+  <text x="1082" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="14" fill="#8ea6c7">replay</text>
+  <line x1="330.0" y1="122" x2="330.0" y2="356" stroke="#1d2b44" stroke-width="1"/>
+  <text x="330.0" y="378" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">0 s</text>
+  <line x1="610.0" y1="122" x2="610.0" y2="356" stroke="#1d2b44" stroke-width="1"/>
+  <text x="610.0" y="378" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">4 s</text>
+  <line x1="890.0" y1="122" x2="890.0" y2="356" stroke="#1d2b44" stroke-width="1"/>
+  <text x="890.0" y="378" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">8 s</text>
+  <line x1="1170.0" y1="122" x2="1170.0" y2="356" stroke="#1d2b44" stroke-width="1"/>
+  <text x="1170.0" y="378" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">12 s</text>
+  <text x="312" y="160" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" text-anchor="end">Open Downloads in Finder</text>
+  <path d="M330 130H529.0a4 4 0 0 1 4 4V150a4 4 0 0 1 -4 4H330Z" fill="#e76624"/>
+  <text x="543.0" y="148" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">2.9 s</text>
+  <path d="M330 156H417.0a4 4 0 0 1 4 4V176a4 4 0 0 1 -4 4H330Z" fill="#338ced"/>
+  <text x="431.0" y="174" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">1.3 s</text>
+  <text x="312" y="240" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" text-anchor="end">Open Calendar</text>
+  <path d="M330 210H711.0a4 4 0 0 1 4 4V230a4 4 0 0 1 -4 4H330Z" fill="#e76624"/>
+  <text x="725.0" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">5.5 s</text>
+  <path d="M330 236H522.0a4 4 0 0 1 4 4V256a4 4 0 0 1 -4 4H330Z" fill="#338ced"/>
+  <text x="536.0" y="254" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">2.8 s</text>
+  <text x="312" y="320" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" text-anchor="end">Search Wikipedia</text>
+  <path d="M330 290H1166.0a4 4 0 0 1 4 4V310a4 4 0 0 1 -4 4H330Z" fill="#e76624"/>
+  <text x="1180.0" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">12.0 s</text>
+  <path d="M330 316H529.0a4 4 0 0 1 4 4V336a4 4 0 0 1 -4 4H330Z" fill="#338ced"/>
+  <text x="543.0" y="334" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">2.9 s</text>
+</svg>

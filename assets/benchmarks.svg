@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="470" viewBox="0 0 1280 470" role="img" aria-labelledby="t d">
+  <title id="t">Real tasks on a real desktop</title>
+  <desc id="d">Gemini Live (gemini-3.1-flash-live-preview, streaming) passed 13 of 18 tasks, first action after 1.16 s; OpenAI Realtime (gpt-realtime-2, streaming) passed 5 of 6 tasks, first action after 1.26 s; OpenAI (gpt-5.4-mini, step) passed 4 of 6 tasks, first action after 1.29 s; Gemini 3 Flash (gemini-3-flash-preview, step) passed 4 of 6 tasks, first action after 2.60 s</desc>
+  <rect width="1280" height="470" rx="22" fill="#0a1120"/>
+  <text x="40" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="24" fill="#eaf1fc" font-weight="700">Real tasks on a real desktop</text>
+  <text x="40" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8ea6c7">Each task's end state is checked by the OS, so a model that says done without doing it fails. MacBook Pro M3 Pro, December 2026.</text>
+  <text x="380" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8ea6c7" font-weight="600">Tasks passed</text>
+  <text x="860" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#8ea6c7" font-weight="600">Request to first action, median</text>
+  <line x1="380.0" y1="142" x2="380.0" y2="386" stroke="#1d2b44" stroke-width="1"/>
+  <text x="380.0" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">0%</text>
+  <line x1="570.0" y1="142" x2="570.0" y2="386" stroke="#1d2b44" stroke-width="1"/>
+  <text x="570.0" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">50%</text>
+  <line x1="760.0" y1="142" x2="760.0" y2="386" stroke="#1d2b44" stroke-width="1"/>
+  <text x="760.0" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">100%</text>
+  <line x1="860.0" y1="142" x2="860.0" y2="386" stroke="#1d2b44" stroke-width="1"/>
+  <text x="860.0" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">0 s</text>
+  <line x1="973.3" y1="142" x2="973.3" y2="386" stroke="#1d2b44" stroke-width="1"/>
+  <text x="973.3" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">1 s</text>
+  <line x1="1086.7" y1="142" x2="1086.7" y2="386" stroke="#1d2b44" stroke-width="1"/>
+  <text x="1086.7" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">2 s</text>
+  <line x1="1200.0" y1="142" x2="1200.0" y2="386" stroke="#1d2b44" stroke-width="1"/>
+  <text x="1200.0" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3" text-anchor="middle">3 s</text>
+  <text x="362" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" text-anchor="end">Gemini Live</text>
+  <text x="362" y="184" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#6f8bb3" text-anchor="end">gemini-3.1-flash-live-preview, streaming</text>
+  <path d="M380 150H650.4a4 4 0 0 1 4 4V172a4 4 0 0 1 -4 4H380Z" fill="#338ced"/>
+  <text x="664.4" y="169" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">13 / 18</text>
+  <path d="M860 150H987.5a4 4 0 0 1 4 4V172a4 4 0 0 1 -4 4H860Z" fill="#338ced"/>
+  <text x="1001.5" y="169" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">1.16 s</text>
+  <text x="362" y="228" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" text-anchor="end">OpenAI Realtime</text>
+  <text x="362" y="246" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#6f8bb3" text-anchor="end">gpt-realtime-2, streaming</text>
+  <path d="M380 212H692.7a4 4 0 0 1 4 4V234a4 4 0 0 1 -4 4H380Z" fill="#338ced"/>
+  <text x="706.7" y="231" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">5 / 6</text>
+  <path d="M860 212H998.8a4 4 0 0 1 4 4V234a4 4 0 0 1 -4 4H860Z" fill="#338ced"/>
+  <text x="1012.8" y="231" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">1.26 s</text>
+  <text x="362" y="290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" text-anchor="end">OpenAI</text>
+  <text x="362" y="308" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#6f8bb3" text-anchor="end">gpt-5.4-mini, step</text>
+  <path d="M380 274H629.3a4 4 0 0 1 4 4V296a4 4 0 0 1 -4 4H380Z" fill="#338ced"/>
+  <text x="643.3" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">4 / 6</text>
+  <path d="M860 274H1002.2a4 4 0 0 1 4 4V296a4 4 0 0 1 -4 4H860Z" fill="#338ced"/>
+  <text x="1016.2" y="293" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">1.29 s</text>
+  <text x="362" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="16" fill="#eaf1fc" text-anchor="end">Gemini 3 Flash</text>
+  <text x="362" y="370" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#6f8bb3" text-anchor="end">gemini-3-flash-preview, step</text>
+  <path d="M380 336H629.3a4 4 0 0 1 4 4V358a4 4 0 0 1 -4 4H380Z" fill="#338ced"/>
+  <text x="643.3" y="355" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">4 / 6</text>
+  <path d="M860 336H1150.7a4 4 0 0 1 4 4V358a4 4 0 0 1 -4 4H860Z" fill="#338ced"/>
+  <text x="1164.7" y="355" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#eaf1fc" font-weight="600">2.60 s</text>
+  <text x="40" y="444" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#6f8bb3">Small samples: 3 runs of 6 tasks on Gemini Live, 1 run on the others. Both Gemini 3 Flash failures were free tier quota errors.</text>
+</svg>
