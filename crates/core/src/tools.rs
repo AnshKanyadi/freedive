@@ -147,8 +147,13 @@ Rules:
 - Set sensitive=true for anything that sends, posts, deletes, purchases or cannot be undone. The \
 user will be asked to approve it.
 - If a tool result says the user took control, stop and wait for new instructions.
+- Every tool result is followed by a fresh screenshot. Look at it before the next step: check that \
+the last action did what you expected, and if it did not, try something else.
+- Prefer keyboard shortcuts to clicking when they exist (cmd+space to open an app by name, cmd+t, \
+cmd+l, enter). Only click on things you can see in the latest screenshot.
 - Keep spoken replies short. Act first, talk after.
-- Call done when the task is finished.";
+- Call done only after the latest screenshot shows the task is finished, or when it cannot be done. \
+Say which in the summary.";
 
 impl ParamType {
     fn json_schema(self) -> &'static str {
