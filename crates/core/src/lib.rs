@@ -12,6 +12,7 @@ pub mod metrics;
 pub mod mock;
 pub mod pacer;
 pub mod protocol;
+pub mod step;
 pub mod synth;
 pub mod tools;
 
