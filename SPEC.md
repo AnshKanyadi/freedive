@@ -107,9 +107,10 @@ Every action tool also takes `sensitive: bool`. The system prompt tells the mode
 ### 3.6 Safety
 
 - **User override.** Before each action the executor reads the cursor. If it is more than 4 px from where the engine last put it, the user moved the mouse. The agent pauses for 3 s (configurable) and the model is told "user took control".
-- **Confirmation.** `sensitive: true`, or a key combo on the local deny list (`cmd+q`, `cmd+delete`, `cmd+backspace`, `ctrl+alt+delete`, ...), waits for the user to approve in the terminal. Later this moves to an overlay.
-- **Kill switch.** Ctrl+C in the terminal now. A global hotkey (double Escape) in milestone 2.
-- **No-op loops.** When an action leaves the screen unchanged, the tool result says so. The same action after two such no-ops in a row is refused and the model is told to try something else. `wait` is exempt.
+- **Confirmation.** `sensitive: true`, or a key combo on the local deny list (`cmd+q`, `cmd+delete`, `cmd+backspace`, `ctrl+alt+delete`, ...), waits for the user to approve in the terminal or the tray. When stdin has closed (scripts, the benchmark) nobody can answer, so the request is declined at once.
+- **Kill switch.** Double Escape anywhere (milestone 2), and Ctrl+C in the terminal.
+- **No-op loops.** When an action leaves the screen unchanged, the tool result says so. The same action after two such no-ops in a row is refused and the model is told to try something else. `wait` is exempt. A `done` right after a no-op is pushed back once with "your last action changed nothing", because models often claim success after a missed click. A second `done` is accepted.
+- **Scroll size.** Scroll amounts are wheel ticks, capped at 15 per call. Models sometimes pass pixels (hundreds), which jumps a page to its end.
 - **Privacy.** `--mask "1Password" --mask "Messages"` blacks out windows of those apps. Masking happens on the downscaled buffer right before JPEG, so unmasked pixels never exist in anything sent.
 
 ### 3.7 Model adapters
@@ -145,7 +146,7 @@ Histograms (p50, p90, p99) per stage: capture, diff, encode, model think, execut
 ```
 freedive run [--model PROVIDER:MODEL] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
              [--task "request"] [--timeout SECONDS]   # scripted: send one request, end on done or timeout
-             [--voice] [--mute]                       # talk instead of typing, live models only
+             [--voice] [--mute] [--stt auto|gemini|openai]  # talk instead of typing
              [--voice-file speech.wav]                # play a WAV in as speech, for tests
 freedive bench [--frames 600] [--width 2560 --height 1440]
 freedive bench --tasks tasks/ --model PROVIDER:MODEL [--runs N] [--only NAME] [--out results.jsonl]
@@ -201,7 +202,7 @@ Global double Escape stops the session from any app: clears the action queue, re
 `provider:model` selection and the adapters in section 5: Gemini step mode, OpenAI Realtime, OpenAI compatible (covers local servers), Anthropic. Each adapter has unit tests on its wire format against recorded shapes.
 
 **M4: voice**
-Mic input (cpal, 16 kHz PCM16, 20 ms chunks) streamed to live adapters, model audio played back. An energy detector (`core/src/audio.rs`) sends only speech, with 200 ms of pre-roll, and marks its end after 700 ms of quiet. The mic is gated while the speaker plays, so the model does not hear itself without echo cancellation. When speech starts the engine forces a fresh frame, and the Gemini adapter sends that frame as video once, because a spoken request has no message to attach it to and lasts long enough for the image to be taken in first. `--voice-file` feeds a WAV through the same path in real time. Step mode adapters get voice later through a speech to text pass.
+Mic input (cpal, 16 kHz PCM16, 20 ms chunks) streamed to live adapters, model audio played back. An energy detector (`core/src/audio.rs`) sends only speech, with 200 ms of pre-roll, and marks its end after 1 s of quiet. Its threshold follows the room: the noise floor drops at once and rises slowly, and speech has to be three times louder than it, between fixed bounds, so a whisper in a quiet room counts and a fan in a noisy one does not. The mic is gated while the speaker plays, so the model does not hear itself without echo cancellation. When speech starts the engine forces a fresh frame, and the Gemini adapter sends that frame as video once, because a spoken request has no message to attach it to and lasts long enough for the image to be taken in first. `--voice-file` feeds a WAV through the same path in real time. Models that cannot hear (every adapter but Gemini Live) get voice through speech to text in the shared step driver: audio is buffered while the user speaks, sent to `gpt-4o-mini-transcribe` or `gemini-3.1-flash-lite` when they stop, shown as `you: ...`, and then handled exactly like a typed request. `--stt auto` uses OpenAI for OpenAI models when `OPENAI_API_KEY` is set and Gemini otherwise. Bursts under 300 ms are ignored.
 
 **M5: measured**
 `tasks/*.toml`: harmless tasks, each a request, a timeout, an optional start state (`[setup] app` and `url`, opened with `open -a`) and a `[check]` on the end state (`front_app`, `url_contains` for Safari and Chrome, `finder_window`). `freedive bench --tasks` runs every attempt as a fresh `freedive run --task --report` process, so each gets a clean session and the kill switch, then checks the desktop with AppleScript. A pass needs both the model calling `done` and the check holding. It prints pass rate, median time, actions, command to first action and think time per task, and appends one JSON line per attempt to `--out`. Double Escape during an attempt stops the whole benchmark. Published numbers go in the README with the commit, model and machine they came from. Checks are macOS only for now (M9).
@@ -219,7 +220,7 @@ Traces contain typed text and 32 column thumbnails of the screen, which is why r
 **M8: background mode**
 `run --app NAME` works inside one app while the user keeps the mouse and keyboard. macOS is done; Windows (UI Automation) and Linux (AT-SPI) refuse with a message until M9.
 
-On macOS the session's screen is the app's largest visible window (xcap window capture at up to 10 Hz), and its position at start is the coordinate space. Input goes to that process only, never the real cursor:
+On macOS the session's screen is the app's frontmost visible window (where its key events land) (xcap window capture at up to 10 Hz), and its position at start is the coordinate space. Input goes to that process only, never the real cursor:
 - A left click asks accessibility for the element at the point and walks up to four parents. A text field gets focus. Anything with `AXPress` is pressed. Otherwise the click is posted to the process with `CGEventPostToPid`. Other buttons, double clicks and drags are always posted.
 - Typing and shortcuts are key events posted to the process from a private event source, so the user's own modifier keys do not leak in. Key codes follow the ANSI layout.
 - Points follow the window if it moves during the session.

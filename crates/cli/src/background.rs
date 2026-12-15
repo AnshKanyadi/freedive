@@ -19,9 +19,11 @@ pub struct WindowInfo {
     pub width: u32,
     pub height: u32,
     pub minimized: bool,
+    /// Stacking order, higher is closer to the front.
+    pub z: i32,
 }
 
-/// The largest visible window of the app whose name contains `app`, ignoring
+/// The front visible window of the app whose name contains `app`, ignoring
 /// case. Tiny windows are palettes and tooltips, not where the work happens.
 pub fn pick_window<'a>(windows: &'a [WindowInfo], app: &str) -> Option<&'a WindowInfo> {
     let want = app.to_lowercase();
@@ -29,7 +31,10 @@ pub fn pick_window<'a>(windows: &'a [WindowInfo], app: &str) -> Option<&'a Windo
         .iter()
         .filter(|w| !w.minimized && w.width >= 200 && w.height >= 150)
         .filter(|w| w.app.to_lowercase().contains(&want))
-        .max_by_key(|w| w.width as u64 * w.height as u64)
+        // Keys go to the app's front window, so that is the one to watch.
+        // Popovers and sheets are windows too but have no title, so a titled
+        // window wins over them.
+        .max_by_key(|w| (!w.title.is_empty(), w.z))
 }
 
 /// macOS virtual key codes on an ANSI layout. Posted key events need a code,
@@ -165,7 +170,7 @@ pub fn prompt_note(app: &str) -> String {
     format!(
         "\n\nBackground mode: you only see and control the app \"{app}\", while the user keeps using the rest of the computer. \
          The screenshot shows only its window. System shortcuts such as cmd+space and cmd+tab, and other apps, are not available. \
-         Do everything inside this app, for example cmd+l for its address bar or cmd+t for a new tab."
+         Do everything inside this app, for example cmd+l for its address bar or cmd+t for a new tab. Do not open new windows, you would not see them."
     )
 }
 
@@ -183,6 +188,16 @@ mod mac {
     use std::sync::Arc;
     use std::time::Duration;
 
+    /// Where one window is now. Every window getter in xcap copies the whole
+    /// window list, so asking only this window's two keeps a click fast.
+    fn window_origin(id: u32) -> Option<(i32, i32)> {
+        let w = xcap::Window::all()
+            .ok()?
+            .into_iter()
+            .find(|w| w.id().ok() == Some(id))?;
+        Some((w.x().ok()?, w.y().ok()?))
+    }
+
     fn list() -> Result<Vec<WindowInfo>, String> {
         let ws = xcap::Window::all().map_err(|e| e.to_string())?;
         Ok(ws
@@ -198,6 +213,7 @@ mod mac {
                     width: w.width().ok()?,
                     height: w.height().ok()?,
                     minimized: w.is_minimized().unwrap_or(false),
+                    z: w.z().unwrap_or(i32::MIN),
                 })
             })
             .collect())
@@ -409,11 +425,7 @@ mod mac {
         /// The target point in current global coordinates, following the
         /// window if it moved since the session started.
         fn point(&self) -> CGPoint {
-            let now = list()
-                .ok()
-                .and_then(|ws| ws.into_iter().find(|w| w.id == self.window_id))
-                .map(|w| (w.x, w.y))
-                .unwrap_or(self.origin);
+            let now = window_origin(self.window_id).unwrap_or(self.origin);
             CGPoint {
                 x: (self.at.0 + now.0 - self.origin.0) as f64,
                 y: (self.at.1 + now.1 - self.origin.1) as f64,
@@ -472,7 +484,15 @@ mod mac {
             let parent_attr = cfstr("AXParent");
             for _ in 0..4 {
                 if role_is_text(&el) {
-                    // Pressing a field does nothing. Focus it so typing lands there.
+                    // Pressing a web field focuses it while the app stays in
+                    // the background. Setting AXFocused also works but brings
+                    // the app to the front, so it is only the fallback.
+                    if has_action(&el, &press) {
+                        // SAFETY: valid element and action name.
+                        if unsafe { AXUIElementPerformAction(el.0, press.0) } == 0 {
+                            return true;
+                        }
+                    }
                     let focused = cfstr("AXFocused");
                     // SAFETY: valid element, attribute and boolean constant.
                     let ok =
@@ -608,7 +628,7 @@ mod mac {
 mod tests {
     use super::*;
 
-    fn win(app: &str, w: u32, h: u32, minimized: bool) -> WindowInfo {
+    fn win(app: &str, w: u32, h: u32, minimized: bool, z: i32) -> WindowInfo {
         WindowInfo {
             id: w,
             pid: 1,
@@ -619,19 +639,28 @@ mod tests {
             width: w,
             height: h,
             minimized,
+            z,
         }
     }
 
     #[test]
-    fn picks_the_largest_visible_window_of_the_app() {
+    fn picks_the_front_visible_window_of_the_app() {
         let ws = vec![
-            win("Safari", 300, 200, false),
-            win("Safari", 1200, 800, true),
-            win("Safari", 900, 700, false),
-            win("Safari", 100, 40, false),
-            win("Finder", 2000, 1200, false),
+            win("Safari", 1300, 900, false, 1),
+            win("Safari", 1200, 800, true, 9),
+            win("Safari", 900, 700, false, 5),
+            win("Safari", 100, 40, false, 8),
+            win("Finder", 2000, 1200, false, 10),
         ];
         assert_eq!(pick_window(&ws, "safari").unwrap().width, 900);
+        let mut popover = win("Safari", 266, 578, false, 7);
+        popover.title.clear();
+        let mut titled = ws.clone();
+        for w in &mut titled {
+            w.title = "page".into();
+        }
+        titled.push(popover);
+        assert_eq!(pick_window(&titled, "safari").unwrap().width, 900);
         assert!(pick_window(&ws, "notes").is_none());
     }
 
