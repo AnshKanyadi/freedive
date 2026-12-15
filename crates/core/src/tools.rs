@@ -153,6 +153,8 @@ check that the last action did what you expected, and if it did not, try somethi
 screen is still loading, call wait.
 - Prefer keyboard shortcuts to clicking when they exist ({shortcuts}). Only click on things you can \
 see in the latest screenshot.
+- Open apps by name with the launcher shortcut, never by clicking icons in the Dock or taskbar. \
+They are small and look alike, and a near miss opens the wrong app.
 - Keep spoken replies short. Act first, talk after.
 - Call done only after the latest screenshot shows the task is finished, or when it cannot be done. \
 Say which in the summary.";
@@ -257,6 +259,7 @@ mod tests {
     fn prompt_names_the_shortcuts_of_each_os() {
         let mac = system_prompt(Os::Mac);
         assert!(mac.contains("cmd+space") && !mac.contains('{'));
+        assert!(mac.contains("never by clicking icons in the Dock"));
         let win = system_prompt(Os::Windows);
         assert!(win.contains("press win") && !win.contains("cmd+space") && !win.contains('{'));
         assert!(system_prompt(Os::Linux).contains("press super"));
