@@ -97,6 +97,8 @@ pub enum UserInput {
 pub enum EngineEvent {
     Ready,
     Transcript(String),
+    /// What the model heard the user say.
+    Heard(String),
     Acted {
         action: String,
         took: Duration,
@@ -303,6 +305,7 @@ where
                 match msg {
                     Downlink::Ready => { let _ = events.send(EngineEvent::Ready).await; }
                     Downlink::Transcript(t) => { let _ = events.send(EngineEvent::Transcript(t)).await; }
+                    Downlink::Heard(t) => { let _ = events.send(EngineEvent::Heard(t)).await; }
                     Downlink::Error(e) => { let _ = events.send(EngineEvent::Error(e)).await; }
                     Downlink::Closed => break,
                     Downlink::TurnDone => {}

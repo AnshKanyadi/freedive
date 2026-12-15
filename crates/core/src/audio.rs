@@ -81,14 +81,24 @@ pub enum Voice {
 
 /// Energy based speech detector over 20 ms chunks. Crude next to the model's
 /// own, but it only decides when to send audio and when to say "done talking".
+///
+/// The trigger level follows the room: it sits `ratio` times above a running
+/// estimate of the background noise. A fixed level misses a whisper in a
+/// quiet room and fires on fans and traffic in a loud one.
 #[derive(Debug, Clone)]
 pub struct Vad {
-    /// RMS level, 0 to 1, that counts as speech.
-    pub threshold: f32,
+    /// Lowest RMS level, 0 to 1, that can count as speech.
+    pub min_level: f32,
+    /// Highest trigger level, so a noisy room cannot make speech impossible.
+    pub max_level: f32,
+    /// How far above the noise floor speech has to be.
+    pub ratio: f32,
     /// Quiet chunks before speech counts as over.
     pub hangover: u32,
     /// Loud chunks in a row before speech counts as started, so a click does not.
     pub attack: u32,
+    /// Running RMS of the background, None until the first chunk.
+    floor: Option<f32>,
     speaking: bool,
     quiet: u32,
     loud: u32,
@@ -97,10 +107,15 @@ pub struct Vad {
 impl Default for Vad {
     fn default() -> Self {
         Self {
-            threshold: 0.02,
-            // 700 ms, a natural pause between sentences is shorter.
-            hangover: 35,
+            // A whisper close to a laptop mic measures around 0.005.
+            min_level: 0.003,
+            max_level: 0.05,
+            // About 10 dB above the room.
+            ratio: 3.0,
+            // One second. People pause mid request, more so when whispering.
+            hangover: 50,
             attack: 3,
+            floor: None,
             speaking: false,
             quiet: 0,
             loud: 0,
@@ -109,8 +124,39 @@ impl Default for Vad {
 }
 
 impl Vad {
+    /// The level a chunk has to reach to count as speech right now.
+    pub fn level(&self) -> f32 {
+        (self.floor.unwrap_or(0.0) * self.ratio).clamp(self.min_level, self.max_level)
+    }
+
     pub fn feed(&mut self, chunk: &[i16]) -> Voice {
-        let loud = rms(chunk) >= self.threshold;
+        self.feed_rms(rms(chunk), true)
+    }
+
+    /// A chunk to treat as silence without learning from it, for while our
+    /// own speaker plays.
+    pub fn feed_muted(&mut self) -> Voice {
+        self.feed_rms(0.0, false)
+    }
+
+    fn feed_rms(&mut self, r: f32, learn: bool) -> Voice {
+        if learn && self.floor.is_none() {
+            // The first chunk is the room, before anyone speaks.
+            self.floor = Some(r);
+            return Voice::Silence;
+        }
+        let loud = r >= self.level();
+        if learn {
+            // Falls fast when the room gets quieter and creeps up always, about
+            // 16% a second. A fan that starts is learned within seconds, while
+            // a sentence is too short to raise the bar on itself.
+            let f = self.floor.unwrap_or(r);
+            self.floor = Some(if r < f {
+                f * 0.9 + r * 0.1
+            } else {
+                (f * 1.003).min(r)
+            });
+        }
         if !self.speaking {
             self.loud = if loud { self.loud + 1 } else { 0 };
             if self.loud >= self.attack {
@@ -189,7 +235,7 @@ impl MicPipeline {
             start += CHUNK;
             let state = if muted {
                 // Treat our own speaker output as silence.
-                self.vad.feed(&[0; CHUNK])
+                self.vad.feed_muted()
             } else {
                 self.vad.feed(&chunk)
             };
@@ -245,7 +291,7 @@ mod tests {
         assert_eq!(outs.last(), Some(&MicOut::End));
         assert_eq!(outs.iter().filter(|o| **o == MicOut::End).count(), 1);
         // The 500 ms of speech plus pre-roll plus the hangover, in 20 ms chunks.
-        assert!((25 + 10..=25 + 10 + 36).contains(&audio), "{audio}");
+        assert!((25 + 10..=25 + 10 + 51).contains(&audio), "{audio}");
         assert!(outs.iter().all(|o| match o {
             MicOut::Audio(c) => c.len() == CHUNK,
             MicOut::End => true,
@@ -296,6 +342,59 @@ mod tests {
         assert_eq!(back, vec![1.0]);
     }
 
+    fn tone(level: f32, n: usize) -> Vec<i16> {
+        // A sine has RMS of amplitude over root two.
+        let amp = level * std::f32::consts::SQRT_2 * i16::MAX as f32;
+        (0..n)
+            .map(|i| ((i as f32 * 0.3).sin() * amp) as i16)
+            .collect()
+    }
+
+    fn starts(v: &mut Vad, level: f32, chunks: usize) -> bool {
+        (0..chunks).any(|_| v.feed(&tone(level, CHUNK)) == Voice::Start)
+    }
+
+    #[test]
+    fn a_whisper_in_a_quiet_room_counts() {
+        let mut v = Vad::default();
+        // One second of a quiet room, then a whisper.
+        assert!(!starts(&mut v, 0.0008, 50));
+        assert!(starts(&mut v, 0.006, 10));
+    }
+
+    #[test]
+    fn a_noisy_room_raises_the_bar() {
+        let mut v = Vad::default();
+        // A loud fan never counts as speech, however long it runs.
+        assert!(!starts(&mut v, 0.012, 300));
+        assert!(v.level() > 0.03);
+        // Someone speaking over it does.
+        assert!(starts(&mut v, 0.1, 10));
+    }
+
+    #[test]
+    fn noise_that_starts_later_is_learned() {
+        let mut v = Vad::default();
+        assert!(!starts(&mut v, 0.0008, 50));
+        // A fan switches on. It may count as speech at first, but within
+        // half a minute the floor has caught up and speech ends.
+        let fan = tone(0.012, CHUNK);
+        let ended = (0..1500).any(|_| v.feed(&fan) == Voice::End);
+        assert!(ended);
+        assert!(!starts(&mut v, 0.012, 200));
+    }
+
+    #[test]
+    fn our_own_speaker_does_not_teach_the_floor() {
+        let mut v = Vad::default();
+        assert!(!starts(&mut v, 0.004, 50));
+        let before = v.level();
+        for _ in 0..200 {
+            v.feed_muted();
+        }
+        assert_eq!(v.level(), before);
+    }
+
     #[test]
     fn vad_needs_a_run_of_loud_chunks_and_a_pause_to_end() {
         let loud = vec![8000i16; CHUNK];
@@ -307,12 +406,12 @@ mod tests {
         assert_eq!(v.feed(&loud), Voice::Silence);
         assert_eq!(v.feed(&loud), Voice::Start);
         // A short pause mid sentence does not end it.
-        for _ in 0..10 {
+        for _ in 0..30 {
             assert_eq!(v.feed(&quiet), Voice::Speaking);
         }
         assert_eq!(v.feed(&loud), Voice::Speaking);
         let mut ended = false;
-        for _ in 0..40 {
+        for _ in 0..60 {
             if v.feed(&quiet) == Voice::End {
                 ended = true;
                 break;

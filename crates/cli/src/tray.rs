@@ -44,6 +44,7 @@ impl TrayState {
             "ready" => self.status = "Working".into(),
             "acted" => self.status = short(text("action"), 40),
             "transcript" => self.status = format!("Says: {}", short(text("text"), 34)),
+            "heard" => self.status = format!("Heard: {}", short(text("text"), 33)),
             "confirm" => {
                 self.confirm = Some(text("action").to_string());
                 self.status = "Waiting for you to allow an action".into();

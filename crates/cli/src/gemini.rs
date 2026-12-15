@@ -38,6 +38,8 @@ pub fn setup_message(cfg: &GeminiConfig) -> Value {
     if cfg.modality == "AUDIO" {
         setup["outputAudioTranscription"] = json!({});
     }
+    // Shows what the model understood, so a request cut short is visible.
+    setup["inputAudioTranscription"] = json!({});
     json!({ "setup": setup })
 }
 
@@ -124,10 +126,20 @@ impl UplinkEncoder {
     }
 }
 
-/// Turns one server message into zero or more downlink events. Speech
-/// transcripts arrive in fragments, so they are collected in `said` and
-/// flushed at the end of a turn or before a tool call.
-pub fn decode_server(v: &Value, said: &mut String) -> Vec<Downlink> {
+/// Speech transcripts arrive in fragments, so they are collected here and
+/// flushed whole.
+#[derive(Debug, Default)]
+pub struct Transcripts {
+    /// The model's own speech or text.
+    said: String,
+    /// The user's speech as the model heard it.
+    heard: String,
+}
+
+/// Turns one server message into zero or more downlink events. What the model
+/// said is flushed at the end of a turn or before a tool call. What it heard
+/// is flushed as soon as the model starts answering.
+pub fn decode_server(v: &Value, t: &mut Transcripts) -> Vec<Downlink> {
     let mut out = Vec::new();
     let flush = |said: &mut String, out: &mut Vec<Downlink>| {
         let t = said.trim();
@@ -136,8 +148,28 @@ pub fn decode_server(v: &Value, said: &mut String) -> Vec<Downlink> {
         }
         said.clear();
     };
+    let flush_heard = |heard: &mut String, out: &mut Vec<Downlink>| {
+        let t = heard.trim();
+        if !t.is_empty() {
+            out.push(Downlink::Heard(t.to_string()));
+        }
+        heard.clear();
+    };
+    let said = &mut t.said;
 
     if let Some(sc) = v.get("serverContent") {
+        if let Some(h) = sc
+            .pointer("/inputTranscription/text")
+            .and_then(Value::as_str)
+        {
+            t.heard.push_str(h);
+        }
+        let answering = sc.get("outputTranscription").is_some()
+            || sc.get("modelTurn").is_some()
+            || sc.get("turnComplete").is_some();
+        if answering {
+            flush_heard(&mut t.heard, &mut out);
+        }
         if let Some(t) = sc
             .pointer("/outputTranscription/text")
             .and_then(Value::as_str)
@@ -168,6 +200,7 @@ pub fn decode_server(v: &Value, said: &mut String) -> Vec<Downlink> {
         .pointer("/toolCall/functionCalls")
         .and_then(Value::as_array)
     {
+        flush_heard(&mut t.heard, &mut out);
         flush(said, &mut out);
         for c in calls {
             out.push(Downlink::ToolCall {
@@ -288,7 +321,7 @@ pub async fn connect(
     };
 
     Ok(tokio::spawn(async move {
-        let mut said = String::new();
+        let mut said = Transcripts::default();
         while let Some(msg) = rx.next().await {
             let v = match msg.map_err(anyhow::Error::from).map(parse) {
                 Ok(None) => continue,
@@ -416,8 +449,25 @@ mod tests {
     }
 
     #[test]
+    fn what_the_model_heard_is_flushed_when_it_answers() {
+        let mut t = Transcripts::default();
+        let heard = |s: &str| json!({"serverContent": {"inputTranscription": {"text": s}}});
+        assert!(decode_server(&heard("open safari"), &mut t).is_empty());
+        assert!(decode_server(&heard(" and go to example.com"), &mut t).is_empty());
+        let out = decode_server(
+            &json!({"toolCall": {"functionCalls": [{"id": "a", "name": "wait", "args": {}}]}}),
+            &mut t,
+        );
+        assert!(
+            matches!(&out[0], Downlink::Heard(h) if h == "open safari and go to example.com"),
+            "{out:?}"
+        );
+        assert!(matches!(&out[1], Downlink::ToolCall { .. }));
+    }
+
+    #[test]
     fn decodes_model_speech() {
-        let mut said = String::new();
+        let mut said = Transcripts::default();
         let data = B64.encode([1u8, 0, 0xff, 0xff]);
         let out = decode_server(
             &json!({"serverContent": {"modelTurn": {"parts": [
@@ -454,7 +504,7 @@ mod tests {
 
     #[test]
     fn decodes_transcript_then_tool_call() {
-        let mut said = String::new();
+        let mut said = Transcripts::default();
         let a = decode_server(
             &json!({"serverContent": {"outputTranscription": {"text": "Opening "}}}),
             &mut said,

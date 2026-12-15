@@ -352,12 +352,12 @@ async fn run(a: RunArgs) -> Result<()> {
             outcome: outcome.clone(),
         },
     ));
-    // With --task, stdin may be closed or not a terminal, so its end must not stop the session.
+    // With --task or --voice, stdin may be closed or not a terminal, so its end must not stop the session.
     tokio::spawn(read_terminal(
         user_tx.clone(),
         pending,
         metrics.clone(),
-        !scripted,
+        !scripted && !a.voice,
     ));
     if let Some(secs) = a.timeout {
         let user_tx = user_tx.clone();
@@ -568,6 +568,7 @@ fn event_json(ev: &EngineEvent) -> Option<serde_json::Value> {
     Some(match ev {
         EngineEvent::Ready => json!({ "type": "ready" }),
         EngineEvent::Transcript(t) => json!({ "type": "transcript", "text": t }),
+        EngineEvent::Heard(t) => json!({ "type": "heard", "text": t }),
         EngineEvent::Acted { action, took } => {
             json!({ "type": "acted", "action": action, "ms": took.as_secs_f64() * 1000.0 })
         }
@@ -672,6 +673,7 @@ async fn print_events(
                     s(None);
                 }
             }
+            EngineEvent::Heard(t) => eprintln!("you: {t}"),
             EngineEvent::Transcript(t) if session.json => eprintln!("model: {t}"),
             EngineEvent::Transcript(t) => println!("model: {t}"),
             EngineEvent::Acted { action, took } => {

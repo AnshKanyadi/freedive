@@ -30,6 +30,8 @@ pub enum Downlink {
     },
     /// Text from the model, either written or a transcript of its speech.
     Transcript(String),
+    /// What the model heard the user say.
+    Heard(String),
     TurnDone,
     /// The model was interrupted by the user speaking.
     Interrupted,

@@ -220,7 +220,14 @@ impl Player {
                                         speaker.mark(Duration::from_millis(300));
                                     }
                                 },
-                                |e| eprintln!("[speaker] {e}"),
+                                |e| {
+                                    // Underruns happen while the queue is empty between
+                                    // replies and are inaudible, so they are not worth a line.
+                                    let msg = e.to_string();
+                                    if !msg.contains("underrun") {
+                                        eprintln!("[speaker] {msg}");
+                                    }
+                                },
                                 Some(Duration::from_secs(5)),
                             )
                             .context("opening the speaker")?;
