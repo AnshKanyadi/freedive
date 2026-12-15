@@ -1,6 +1,10 @@
-<p align="center">
-  <img src="assets/banner.svg" alt="freedive" width="100%">
-</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+    <img src="assets/logo-light.svg" alt="freedive" width="360">
+  </picture>
+</h1>
 
 <p align="center">
   <a href="https://github.com/AnshKanyadi/freedive/actions/workflows/ci.yml"><img src="https://github.com/AnshKanyadi/freedive/actions/workflows/ci.yml/badge.svg" alt="CI"></a>

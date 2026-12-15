@@ -1,16 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="freedive">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0b1a33"/>
-      <stop offset="1" stop-color="#04070f"/>
-    </linearGradient>
-    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7dd3fc"/>
-      <stop offset="1" stop-color="#2b7ce0"/>
-    </linearGradient>
-  </defs>
-  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
-  <circle cx="128" cy="128" r="92" fill="none" stroke="#38bdf8" stroke-opacity="0.12" stroke-width="3"/>
-  <circle cx="128" cy="128" r="62" fill="none" stroke="url(#ink)" stroke-width="15"/>
-  <circle cx="128" cy="128" r="23" fill="url(#ink)"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="4 0 120 120" role="img" aria-label="freedive"><defs><clipPath id="ma"><rect x="0" y="0" width="120" height="56"/></clipPath><clipPath id="mb"><rect x="0" y="66" width="120" height="60"/></clipPath></defs><path d="M30 8 L30 100 L52 80 L67 112 L83 105 L69 74 L98 74 Z" fill="#1d63ed" stroke="#1d63ed" stroke-width="8" stroke-linejoin="round" clip-path="url(#ma)"/><path d="M30 8 L30 100 L52 80 L67 112 L83 105 L69 74 L98 74 Z" fill="#9cc0ff" stroke="#9cc0ff" stroke-width="8" stroke-linejoin="round" clip-path="url(#mb)"/></svg>
