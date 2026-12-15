@@ -11,6 +11,7 @@ use crate::latest::Latest;
 use crate::metrics::{Metrics, Stage};
 use crate::pacer::{Decision, Pacer, PacerConfig};
 use crate::protocol::{Downlink, Uplink};
+use crate::replay::{Fingerprint, Step, Trace, TraceStore};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -56,6 +57,11 @@ pub struct EngineConfig {
     pub result_wait: Duration,
     /// Ends the session from outside, for example on a double Escape.
     pub kill: Option<Arc<KillSignal>>,
+    /// Where typed requests that finish are saved, and replayed from next time.
+    pub traces: Option<TraceStore>,
+    /// Share of tiles changing that keeps replay waiting for the screen to
+    /// settle. Small enough to wait for a page, big enough to ignore a caret.
+    pub replay_settle_change: f32,
 }
 
 impl Default for EngineConfig {
@@ -71,6 +77,8 @@ impl Default for EngineConfig {
             confirm_timeout: Duration::from_secs(60),
             result_wait: Duration::from_secs(3),
             kill: None,
+            traces: None,
+            replay_settle_change: 0.005,
         }
     }
 }
@@ -110,6 +118,19 @@ pub enum EngineEvent {
     },
     /// The model was cut off, so drop any speech not yet played.
     Interrupted,
+    /// A saved run of this request was replayed. When not `finished`, the
+    /// model takes over after `steps` steps, and `reason` says why.
+    Replayed {
+        steps: usize,
+        took: Duration,
+        finished: bool,
+        reason: Option<String>,
+    },
+    /// A finished request was saved for replay.
+    Learned {
+        steps: usize,
+        path: std::path::PathBuf,
+    },
 }
 
 pub struct ModelLink {
@@ -147,6 +168,10 @@ struct Shared {
     sent_captured: tokio::sync::watch::Sender<Option<Instant>>,
     /// Last time the screen changed by more than the pacer's noise floor.
     last_change: Mutex<Option<Instant>>,
+    /// Last time a share of tiles above `replay_settle_change` changed.
+    last_big_change: Mutex<Option<Instant>>,
+    /// Newest captured frame, sent or not. Cheap to hold: the pixels are shared.
+    latest: Mutex<Option<Frame>>,
     metrics: Arc<Metrics>,
 }
 
@@ -178,6 +203,8 @@ where
         last_frame_sent: Mutex::new(None),
         sent_captured: tokio::sync::watch::channel(None).0,
         last_change: Mutex::new(None),
+        last_big_change: Mutex::new(None),
+        latest: Mutex::new(None),
         metrics,
     });
 
@@ -262,6 +289,8 @@ where
     let kill = cfg.kill.clone();
     let mut killed = false;
     let mut speaking = false;
+    // The typed request in progress and the steps taken for it so far.
+    let mut rec: Option<Trace> = None;
 
     loop {
         tokio::select! {
@@ -293,7 +322,7 @@ where
                         };
                         // A confirmation can wait a minute, so the kill switch has to cut in here too.
                         let outcome = tokio::select! {
-                            r = handle_tool(ctx, &name, &args, &mut paused_until, &mut command_at, &mut repeat) => Some(r),
+                            r = handle_tool(ctx, &name, &args, &mut paused_until, &mut command_at, &mut repeat, &mut rec) => Some(r),
                             _ = kill_wait(kill.as_deref()) => None,
                         };
                         let Some((ok, message, acted)) = outcome else {
@@ -312,6 +341,8 @@ where
                     None | Some(UserInput::Stop) => break,
                     Some(UserInput::Audio(chunk)) => {
                         if !speaking {
+                            // A spoken request has no text to save a trace under.
+                            rec = None;
                             // The model should hear the request against the screen as it is now.
                             speaking = true;
                             paused_until = None;
@@ -334,7 +365,59 @@ where
                         // The model should read the request against the screen as it is now.
                         shared.pacer.lock().force_next();
                         fresh_frame_after(&shared, now, cfg.result_wait).await;
-                        if up.send(Uplink::Text(t)).await.is_err() {
+                        rec = cfg.traces.as_ref().map(|_| Trace { request: t.clone(), steps: Vec::new() });
+                        let saved = match cfg.traces.clone() {
+                            Some(store) => {
+                                let req = t.clone();
+                                tokio::task::spawn_blocking(move || store.load(&req)).await.ok().flatten()
+                            }
+                            None => None,
+                        };
+                        let mut text = t;
+                        if let Some(trace) = saved {
+                            let started = Instant::now();
+                            let ctx = ToolCtx {
+                                cfg: &cfg,
+                                monitor: &monitor,
+                                shared: &shared,
+                                exec: &exec_tx,
+                                events: &events,
+                            };
+                            let outcome = tokio::select! {
+                                r = replay(ctx, &trace, &mut paused_until, &mut command_at, &mut rec, &mut actions) => Some(r),
+                                _ = kill_wait(kill.as_deref()) => None,
+                            };
+                            let Some((done, stopped)) = outcome else {
+                                killed = true;
+                                break;
+                            };
+                            let _ = events.send(EngineEvent::Replayed {
+                                steps: done.len(),
+                                took: started.elapsed(),
+                                finished: stopped.is_none(),
+                                reason: stopped.clone(),
+                            }).await;
+                            match stopped {
+                                None => {
+                                    save_trace(&cfg, &events, &mut rec).await;
+                                    let _ = events.send(EngineEvent::TaskDone(format!(
+                                        "finished by replaying {} saved steps", done.len()
+                                    ))).await;
+                                    continue;
+                                }
+                                Some(reason) if !done.is_empty() => {
+                                    text = format!(
+                                        "{text}\n\nSteps already done for this request, replayed from an earlier run: {}. \
+                                         The last one could not be confirmed ({reason}). Look at the screen and continue from where it is now.",
+                                        done.join("; ")
+                                    );
+                                    shared.pacer.lock().force_next();
+                                    fresh_frame_after(&shared, Instant::now(), cfg.result_wait).await;
+                                }
+                                Some(_) => {}
+                            }
+                        }
+                        if up.send(Uplink::Text(text)).await.is_err() {
                             break;
                         }
                     }
@@ -364,6 +447,7 @@ where
     })
 }
 
+#[derive(Clone, Copy)]
 struct ToolCtx<'a> {
     cfg: &'a EngineConfig,
     monitor: &'a MonitorInfo,
@@ -391,6 +475,7 @@ async fn handle_tool(
     paused_until: &mut Option<Instant>,
     command_at: &mut Option<Instant>,
     repeat: &mut Repeat,
+    rec: &mut Option<Trace>,
 ) -> (bool, String, bool) {
     let cmd = match Command::from_tool_call(name, args) {
         Ok(c) => c,
@@ -398,6 +483,7 @@ async fn handle_tool(
     };
 
     if let Action::Done(summary) = &cmd.action {
+        save_trace(ctx.cfg, ctx.events, rec).await;
         let _ = ctx
             .events
             .send(EngineEvent::TaskDone(summary.clone()))
@@ -448,6 +534,12 @@ async fn handle_tool(
         }
     }
 
+    let recording = rec.is_some() && !matches!(cmd.action, Action::Wait(_));
+    let before = if recording {
+        latest_fingerprint(ctx.shared)
+    } else {
+        None
+    };
     let (tx, rx) = oneshot::channel();
     let job = Job {
         ops: lower(&cmd.action, ctx.monitor),
@@ -477,7 +569,19 @@ async fn handle_tool(
                 .await;
             // Live models answer a tool result right away. Without a frame of
             // the new screen ahead of it, the model acts blind on the old one.
-            if fresh_frame_after(ctx.shared, now, ctx.cfg.result_wait).await {
+            let fresh = fresh_frame_after(ctx.shared, now, ctx.cfg.result_wait).await;
+            if let (Some(before), Some(trace)) = (before, rec.as_mut()) {
+                let changed = latest_fingerprint(ctx.shared)
+                    .map(|after| before.changed(&after))
+                    .unwrap_or_default();
+                trace.steps.push(Step {
+                    tool: name.to_string(),
+                    args: args.clone(),
+                    before,
+                    changed,
+                });
+            }
+            if fresh {
                 ctx.shared
                     .metrics
                     .record(Stage::ActionToFrame, now.elapsed());
@@ -522,6 +626,128 @@ async fn handle_tool(
         Ok(ExecResult::Failed(e)) => (false, e, false),
         Err(_) => (false, "input executor stopped".into(), false),
     }
+}
+
+fn latest_fingerprint(shared: &Shared) -> Option<Fingerprint> {
+    let frame = shared.latest.lock().clone()?;
+    Some(Fingerprint::of(&frame))
+}
+
+async fn save_trace(
+    cfg: &EngineConfig,
+    events: &mpsc::Sender<EngineEvent>,
+    rec: &mut Option<Trace>,
+) {
+    let (Some(store), Some(trace)) = (cfg.traces.clone(), rec.take()) else {
+        return;
+    };
+    if trace.steps.is_empty() {
+        return;
+    }
+    let steps = trace.steps.len();
+    match tokio::task::spawn_blocking(move || store.save(&trace)).await {
+        Ok(Ok(path)) => {
+            let _ = events.send(EngineEvent::Learned { steps, path }).await;
+        }
+        Ok(Err(e)) => {
+            let _ = events
+                .send(EngineEvent::Error(format!("saving the trace: {e}")))
+                .await;
+        }
+        Err(_) => {}
+    }
+}
+
+/// How long the screen must hold still before a replayed step looks at it.
+const REPLAY_QUIET: Duration = Duration::from_millis(250);
+/// Longest a replayed step waits for the screen to settle and match. Later
+/// steps usually wait on a page their previous step loaded. The first only
+/// checks the starting screen, and when that differs the model should start soon.
+const REPLAY_WAIT: Duration = Duration::from_secs(4);
+const REPLAY_FIRST_WAIT: Duration = Duration::from_millis(1500);
+
+async fn wait_quiet(shared: &Shared, deadline: Instant) {
+    while Instant::now() < deadline {
+        let last = *shared.last_big_change.lock();
+        if last.is_none_or(|t| t.elapsed() >= REPLAY_QUIET) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// Runs the steps of a saved trace through the same path as model actions,
+/// so confirmation, takeover and the kill switch all apply. Returns the steps
+/// done and, if it stopped early, why.
+async fn replay(
+    ctx: ToolCtx<'_>,
+    trace: &Trace,
+    paused_until: &mut Option<Instant>,
+    command_at: &mut Option<Instant>,
+    rec: &mut Option<Trace>,
+    actions: &mut u64,
+) -> (Vec<String>, Option<String>) {
+    let mut done = Vec::new();
+    for step in trace.steps.iter().filter(|s| s.tool != "wait") {
+        let first = done.is_empty();
+        let deadline = Instant::now()
+            + if first {
+                REPLAY_FIRST_WAIT
+            } else {
+                REPLAY_WAIT
+            };
+        let mut why = Some("no screen yet".to_string());
+        loop {
+            wait_quiet(ctx.shared, deadline).await;
+            if let Some(now) = latest_fingerprint(ctx.shared) {
+                if !step.before.same_shape(&now) {
+                    return (
+                        done,
+                        Some("the screen size is different from the recording".into()),
+                    );
+                }
+                why = step.precondition(&now, first).err();
+                if why.is_none() {
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Some(reason) = why {
+            return (done, Some(reason));
+        }
+        let (ok, message, acted) = handle_tool(
+            ctx,
+            &step.tool,
+            &step.args,
+            paused_until,
+            command_at,
+            &mut Repeat::default(),
+            rec,
+        )
+        .await;
+        *actions += acted as u64;
+        if !ok {
+            return (done, Some(message));
+        }
+        done.push(
+            Command::from_tool_call(&step.tool, &step.args)
+                .map(|c| c.action.to_string())
+                .unwrap_or_else(|_| step.tool.clone()),
+        );
+        let changed = rec
+            .as_ref()
+            .and_then(|t| t.steps.last())
+            .map(|s| s.changed.clone())
+            .unwrap_or_default();
+        if let Err(reason) = step.postcondition(&changed) {
+            return (done, Some(reason));
+        }
+    }
+    (done, None)
 }
 
 async fn kill_wait(kill: Option<&KillSignal>) {
@@ -597,6 +823,10 @@ fn capture_loop<S: ScreenSource>(
         if change.fraction() > cfg.pacer.min_change {
             *shared.last_change.lock() = Some(captured_at);
         }
+        if change.fraction() > cfg.replay_settle_change {
+            *shared.last_big_change.lock() = Some(captured_at);
+        }
+        *shared.latest.lock() = Some(frame.clone());
 
         if shared
             .pacer
@@ -1306,6 +1536,158 @@ mod tests {
         assert!(speech && interrupted);
         user_tx.send(UserInput::Stop).await.unwrap();
         engine.await.unwrap().unwrap();
+    }
+
+    /// Changes the synthetic screen on every click, the way a real UI reacts.
+    struct PokeSink {
+        pokes: Arc<AtomicU64>,
+        ops: Arc<Mutex<Vec<InputOp>>>,
+    }
+
+    impl InputSink for PokeSink {
+        fn cursor(&mut self) -> Option<(i32, i32)> {
+            None
+        }
+        fn apply(&mut self, op: &InputOp) -> Result<(), String> {
+            if matches!(op, InputOp::Click(..)) {
+                self.pokes.fetch_add(1, Ordering::Relaxed);
+            }
+            self.ops.lock().push(op.clone());
+            Ok(())
+        }
+    }
+
+    /// One session: sends `request`, returns the events up to the task's end
+    /// and the input it performed.
+    async fn replay_session(
+        store: &TraceStore,
+        width: u32,
+        script: Vec<(String, serde_json::Value)>,
+        request: &str,
+    ) -> (Vec<EngineEvent>, Vec<InputOp>) {
+        let mut screen = SyntheticScreen::new(width, 200, 1.0);
+        // The blinking caret is not part of the task.
+        screen.private = vec![Rect::new(40, 40, 2, 18)];
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let sink = PokeSink {
+            pokes: screen.pokes.clone(),
+            ops: ops.clone(),
+        };
+        let (up_tx, up_rx) = mpsc::channel(64);
+        let (down_tx, down_rx) = mpsc::channel(64);
+        mock::spawn(
+            MockConfig {
+                think: Duration::from_millis(1),
+                script,
+            },
+            up_rx,
+            down_tx,
+        );
+        let mut cfg = fast_cfg();
+        cfg.traces = Some(store.clone());
+        cfg.replay_settle_change = 0.05;
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let engine = tokio::spawn(run(
+            cfg,
+            move || Ok(screen),
+            move || Ok(sink),
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        user_tx.send(UserInput::Text(request.into())).await.unwrap();
+        let mut events = Vec::new();
+        let mut done = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(15), ev_rx.recv()).await {
+            if let EngineEvent::Error(e) = &ev {
+                panic!("{e}");
+            }
+            let learned = matches!(ev, EngineEvent::Learned { .. });
+            done |= matches!(ev, EngineEvent::TaskDone(_));
+            events.push(ev);
+            // A trace is saved right before TaskDone, so stop once both are in.
+            if done
+                && (learned
+                    || events
+                        .iter()
+                        .any(|e| matches!(e, EngineEvent::Learned { .. })))
+            {
+                break;
+            }
+        }
+        assert!(done, "no TaskDone in {events:?}");
+        user_tx.send(UserInput::Stop).await.unwrap();
+        engine.await.unwrap().unwrap();
+        let ops = ops.lock().clone();
+        (events, ops)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finished_requests_replay_without_the_model() {
+        let dir = std::env::temp_dir().join(format!("freedive-replay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TraceStore::new(&dir);
+        let clicks = vec![
+            ("click".to_string(), json!({"x": 500, "y": 500})),
+            ("click".to_string(), json!({"x": 200, "y": 800})),
+        ];
+        let mut script = clicks.clone();
+        script.push(("done".into(), json!({"summary": "model did it"})));
+
+        // First time the model does the work and the run is saved.
+        let (events, learned_ops) = replay_session(&store, 320, script, "Open the thing").await;
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Learned { steps: 2, .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TaskDone(s) if s == "model did it")));
+
+        // Second time the model is never asked: its script would click elsewhere.
+        let elsewhere = vec![
+            ("click".to_string(), json!({"x": 900, "y": 100})),
+            ("done".to_string(), json!({"summary": "model did it"})),
+        ];
+        let (events, ops) = replay_session(&store, 320, elsewhere.clone(), "open the thing.").await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                EngineEvent::Replayed {
+                    steps: 2,
+                    finished: true,
+                    ..
+                }
+            )),
+            "{events:?}"
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TaskDone(s) if s.contains("replaying 2"))));
+        assert_eq!(ops, learned_ops);
+
+        // A screen that does not match hands the request to the model at once.
+        let (events, ops) = replay_session(&store, 400, elsewhere, "Open the thing").await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                EngineEvent::Replayed {
+                    steps: 0,
+                    finished: false,
+                    ..
+                }
+            )),
+            "{events:?}"
+        );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TaskDone(s) if s == "model did it")));
+        assert_eq!(ops[0], InputOp::MoveTo(360, 20));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

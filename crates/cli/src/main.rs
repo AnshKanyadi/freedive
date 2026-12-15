@@ -129,6 +129,13 @@ struct RunArgs {
     /// Write every frame sent to the model into this folder, for debugging.
     #[arg(long, value_name = "DIR")]
     save_frames: Option<std::path::PathBuf>,
+    /// Save requests that finish and replay them next time without the model,
+    /// as long as the screen matches. Traces hold typed text and small screen thumbnails.
+    #[arg(long)]
+    replay: bool,
+    /// Folder for replay traces.
+    #[arg(long, value_name = "DIR")]
+    traces: Option<std::path::PathBuf>,
     /// Write how the session ended and its timings to this file as JSON.
     #[arg(long, value_name = "FILE")]
     report: Option<std::path::PathBuf>,
@@ -154,6 +161,10 @@ struct BenchArgs {
     /// Append one JSON line per attempt to this file.
     #[arg(long, value_name = "FILE")]
     out: Option<std::path::PathBuf>,
+    /// Run tasks with --replay, so attempts after a pass replay it. Compare
+    /// with a run without it to see what replay saves.
+    #[arg(long)]
+    replay: bool,
     #[arg(long, default_value_t = 2560)]
     width: u32,
     #[arg(long, default_value_t = 1440)]
@@ -242,6 +253,11 @@ async fn run(a: RunArgs) -> Result<()> {
     connect_model(&a, up_rx, down_tx).await?;
 
     let mut engine_cfg = a.tuning.engine();
+    if a.replay {
+        let dir = a.traces.clone().unwrap_or_else(default_traces_dir);
+        eprintln!("replay on, traces in {}", dir.display());
+        engine_cfg.traces = Some(freedive_core::replay::TraceStore::new(dir));
+    }
     if !a.no_kill_switch {
         let kill = Arc::new(freedive_core::kill::KillSignal::default());
         native::watch_kill_switch(kill.clone())
@@ -480,8 +496,21 @@ struct Session {
     outcome: Arc<parking_lot::Mutex<Outcome>>,
 }
 
+fn default_traces_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(".freedive").join("traces")
+}
+
 #[derive(Debug, Default)]
 struct Outcome {
+    /// Steps replayed from a saved run, and whether replay finished the task.
+    replayed: usize,
+    replay_finished: bool,
+    /// Trace saved by this run.
+    learned: Option<std::path::PathBuf>,
     /// The model's summary when it called `done`.
     done: Option<String>,
     killed: bool,
@@ -512,6 +541,9 @@ fn report_json(
         "killed": o.killed,
         "timed_out": o.timed_out,
         "errors": o.errors,
+        "replayed": o.replayed,
+        "replay_finished": o.replay_finished,
+        "learned": o.learned,
         "elapsed_ms": elapsed.as_millis() as u64,
         "actions": stats.actions,
         "frames_sent": stats.frames_sent,
@@ -574,6 +606,27 @@ async fn print_events(
                 eprintln!("[error] {e}");
                 session.outcome.lock().errors.push(e);
             }
+            EngineEvent::Replayed {
+                steps,
+                took,
+                finished,
+                reason,
+            } => {
+                match (finished, reason) {
+                    (true, _) => eprintln!("[replay] {steps} steps in {:.1}s", took.as_secs_f64()),
+                    (false, Some(r)) => eprintln!(
+                        "[replay] stopped after {steps} steps ({r}), handing over to the model"
+                    ),
+                    (false, None) => {}
+                }
+                let mut o = session.outcome.lock();
+                o.replayed = steps;
+                o.replay_finished = finished;
+            }
+            EngineEvent::Learned { steps, path } => {
+                eprintln!("[learned] {steps} steps saved for replay");
+                session.outcome.lock().learned = Some(path);
+            }
             EngineEvent::Killed => {
                 eprintln!("[stopped] double Escape");
                 session.outcome.lock().killed = true;
@@ -635,6 +688,7 @@ async fn bench(a: BenchArgs) -> Result<()> {
                 runs: a.runs.max(1),
                 out: a.out.as_deref(),
                 only: a.only.as_deref(),
+                replay: a.replay,
             })
         })
         .await?;

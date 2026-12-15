@@ -162,6 +162,8 @@ pub struct EvalArgs<'a> {
     pub runs: usize,
     pub out: Option<&'a Path>,
     pub only: Option<&'a str>,
+    /// Pass --replay so later attempts can replay the first one.
+    pub replay: bool,
 }
 
 pub fn run_all(a: EvalArgs) -> Result<()> {
@@ -194,12 +196,15 @@ pub fn run_all(a: EvalArgs) -> Result<()> {
             setup(task)?;
             let report_path = tmp.join(format!("{}-{run}.json", task.name));
             let _ = std::fs::remove_file(&report_path);
-            let status = Command::new(&exe)
-                .args(["run", "--model", a.model, "--task", &task.request])
+            let mut cmd = Command::new(&exe);
+            cmd.args(["run", "--model", a.model, "--task", &task.request])
                 .args(["--timeout", &task.timeout_s.to_string()])
                 .arg("--report")
-                .arg(&report_path)
-                .status()?;
+                .arg(&report_path);
+            if a.replay {
+                cmd.arg("--replay");
+            }
+            let status = cmd.status()?;
             let report: Value = std::fs::read_to_string(&report_path)
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
@@ -218,6 +223,12 @@ pub fn run_all(a: EvalArgs) -> Result<()> {
             } else {
                 check_failure(&task.check, &observed)
             };
+            if failure.is_some() {
+                // A run that did not pass must never be replayed.
+                if let Some(p) = report["learned"].as_str() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
             let row = json!({
                 "task": task.name,
                 "model": a.model,
@@ -292,8 +303,8 @@ pub fn summary_table(rows: &[Value]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "\n{:<22} {:>6} {:>9} {:>8} {:>12} {:>9}",
-        "task", "pass", "time s", "actions", "first act ms", "think ms"
+        "\n{:<22} {:>6} {:>9} {:>8} {:>12} {:>9} {:>9}",
+        "task", "pass", "time s", "actions", "first act ms", "think ms", "replayed"
     );
     let line = |out: &mut String, name: &str, rs: Vec<&Value>| {
         let pass = rs.iter().filter(|r| r["ok"] == true).count();
@@ -303,16 +314,21 @@ pub fn summary_table(rows: &[Value]) -> String {
         let acts = col(&|r| r["report"]["actions"].as_f64());
         let first = col(&|r| r["report"]["stages"]["command to action"]["p50_ms"].as_f64());
         let think = col(&|r| r["report"]["stages"]["think"]["p50_ms"].as_f64());
+        let replayed = rs
+            .iter()
+            .filter(|r| r["report"]["replay_finished"] == true)
+            .count();
         let f = |v: Option<f64>, d: usize| v.map_or("-".into(), |v| format!("{v:.d$}"));
         let _ = writeln!(
             out,
-            "{:<22} {:>6} {:>9} {:>8} {:>12} {:>9}",
+            "{:<22} {:>6} {:>9} {:>8} {:>12} {:>9} {:>9}",
             name,
             format!("{pass}/{}", rs.len()),
             f(time, 1),
             f(acts, 0),
             f(first, 0),
-            f(think, 0)
+            f(think, 0),
+            format!("{replayed}/{}", rs.len())
         );
     };
     for name in &names {
