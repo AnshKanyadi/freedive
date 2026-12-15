@@ -154,7 +154,8 @@ Rules:
 - One tool call at a time. After each action, wait for the next screenshot before deciding again.
 - Set sensitive=true for anything that sends, posts, deletes, purchases or cannot be undone. The \
 user will be asked to approve it. Pressing enter in a chat or email box sends a message, so that \
-press_keys needs sensitive=true too.
+press_keys needs sensitive=true too. Enter in an address bar, search box or launcher only loads or \
+searches, so it is not sensitive.
 - If a tool result says the user took control, stop and wait for new instructions.
 - Every tool result includes a screenshot taken after the action. Look at it before the next step: \
 check that the last action did what you expected, and if it did not, try something else. If the \

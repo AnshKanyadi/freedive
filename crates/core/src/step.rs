@@ -91,6 +91,9 @@ pub type Transcribe = Arc<
         + Sync,
 >;
 
+const NUDGE: &str = "If the request is finished, call done with a short summary. If not, \
+continue with the next action.";
+
 const SKIPPED: &str = "not run: only one action runs per step. Look at the new screenshot \
 and choose the next action from what it shows.";
 
@@ -125,6 +128,8 @@ pub fn spawn_with_ears<M: StepModel>(
         let mut results: Vec<CallResult> = Vec::new();
         let mut next_id = 0u64;
         let mut speech: Vec<i16> = Vec::new();
+        // Whether this request already got the reminder to call done.
+        let mut nudged = false;
 
         while let Some(msg) = up.recv().await {
             let msg = match msg {
@@ -166,6 +171,7 @@ pub fn spawn_with_ears<M: StepModel>(
                 }
                 Uplink::Audio(_) | Uplink::AudioEnd => continue,
                 Uplink::Text(text) => {
+                    nudged = false;
                     // A new request abandons calls the model is still waiting
                     // on, and every API rejects a call left without a result.
                     if !waiting.is_empty() {
@@ -217,62 +223,76 @@ pub fn spawn_with_ears<M: StepModel>(
                 }
             }
 
-            let reply = match model.step(&history).await {
-                Ok(r) => r,
-                Err(e) => {
-                    // Drop a failed request so the user can simply retry. Tool
-                    // results stay: without them the model's calls would be
-                    // left unanswered, which APIs reject.
-                    if matches!(history.last(), Some(Turn::User { .. })) {
-                        history.pop();
+            loop {
+                let reply = match model.step(&history).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        // Drop a failed request so the user can simply retry. Tool
+                        // results stay: without them the model's calls would be
+                        // left unanswered, which APIs reject.
+                        if matches!(history.last(), Some(Turn::User { .. })) {
+                            history.pop();
+                        }
+                        let _ = down.send(Downlink::Error(e)).await;
+                        let _ = down.send(Downlink::TurnDone).await;
+                        break;
                     }
-                    let _ = down.send(Downlink::Error(e)).await;
-                    let _ = down.send(Downlink::TurnDone).await;
-                    continue;
+                };
+                let mut calls = reply.calls;
+                for c in &mut calls {
+                    if c.id.is_empty() {
+                        next_id += 1;
+                        c.id = format!("call_{next_id}");
+                    }
                 }
-            };
-            let mut calls = reply.calls;
-            for c in &mut calls {
-                if c.id.is_empty() {
-                    next_id += 1;
-                    c.id = format!("call_{next_id}");
-                }
-            }
-            let text = reply.text.trim().to_string();
-            if !text.is_empty() && down.send(Downlink::Transcript(text.clone())).await.is_err() {
-                return;
-            }
-            history.push(Turn::Assistant {
-                text,
-                calls: calls.clone(),
-                raw: reply.raw,
-            });
-            if calls.is_empty() {
-                if down.send(Downlink::TurnDone).await.is_err() {
+                let text = reply.text.trim().to_string();
+                if !text.is_empty() && down.send(Downlink::Transcript(text.clone())).await.is_err()
+                {
                     return;
                 }
-                continue;
-            }
-            // Some models plan several actions in one reply. Run only the
-            // first: the rest were chosen blind, before seeing its result.
-            for c in &calls[1..] {
-                results.push(CallResult {
+                history.push(Turn::Assistant {
+                    text,
+                    calls: calls.clone(),
+                    raw: reply.raw,
+                });
+                if calls.is_empty() {
+                    // Step models often report success in words and stop. Ask once
+                    // for the done call, so scripts and the tray learn it finished.
+                    if !nudged {
+                        nudged = true;
+                        history.push(Turn::User {
+                            text: NUDGE.into(),
+                            image: frame.take(),
+                        });
+                        continue;
+                    }
+                    if down.send(Downlink::TurnDone).await.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                // Some models plan several actions in one reply. Run only the
+                // first: the rest were chosen blind, before seeing its result.
+                for c in &calls[1..] {
+                    results.push(CallResult {
+                        id: c.id.clone(),
+                        name: c.name.clone(),
+                        ok: false,
+                        message: SKIPPED.into(),
+                    });
+                }
+                let c = &calls[0];
+                let call = Downlink::ToolCall {
                     id: c.id.clone(),
                     name: c.name.clone(),
-                    ok: false,
-                    message: SKIPPED.into(),
-                });
+                    args: c.args.clone(),
+                };
+                if down.send(call).await.is_err() {
+                    return;
+                }
+                waiting = calls;
+                break;
             }
-            let c = &calls[0];
-            let call = Downlink::ToolCall {
-                id: c.id.clone(),
-                name: c.name.clone(),
-                args: c.args.clone(),
-            };
-            if down.send(call).await.is_err() {
-                return;
-            }
-            waiting = calls;
         }
         let _ = down.send(Downlink::Closed).await;
     })
@@ -304,6 +324,9 @@ mod tests {
     impl StepModel for Scripted {
         async fn step(&mut self, history: &[Turn]) -> Result<Reply, String> {
             self.seen.lock().push(history.to_vec());
+            if self.replies.is_empty() {
+                return Ok(Reply::default());
+            }
             self.replies.remove(0)
         }
     }
@@ -435,6 +458,38 @@ mod tests {
         assert!(results[0].ok);
         assert_eq!(results[1].id, "b");
         assert!(!results[1].ok && results[1].message.starts_with("not run"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_without_actions_gets_one_reminder_to_call_done() {
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let model = Scripted {
+            replies: vec![
+                Ok(Reply {
+                    text: "Calendar is open.".into(),
+                    ..Default::default()
+                }),
+                Ok(Reply {
+                    calls: vec![call("d", "done")],
+                    ..Default::default()
+                }),
+            ],
+            seen: seen.clone(),
+        };
+        let (up_tx, up_rx) = mpsc::channel(16);
+        let (down_tx, mut down_rx) = mpsc::channel(16);
+        spawn(model, up_rx, down_tx);
+        next(&mut down_rx).await;
+        up_tx
+            .send(Uplink::Text("open calendar".into()))
+            .await
+            .unwrap();
+        assert!(matches!(next(&mut down_rx).await, Downlink::Transcript(_)));
+        assert!(
+            matches!(next(&mut down_rx).await, Downlink::ToolCall { name, .. } if name == "done")
+        );
+        let history = &seen.lock()[1];
+        assert!(matches!(&history[2], Turn::User { text, .. } if text == NUDGE));
     }
 
     #[tokio::test]
