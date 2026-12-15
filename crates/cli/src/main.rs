@@ -111,6 +111,9 @@ struct RunArgs {
     /// End the session after this many seconds.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
+    /// Write every frame sent to the model into this folder, for debugging.
+    #[arg(long, value_name = "DIR")]
+    save_frames: Option<std::path::PathBuf>,
     #[command(flatten)]
     tuning: Tuning,
 }
@@ -182,6 +185,10 @@ async fn run(a: RunArgs) -> Result<()> {
     use native::{NativeInput, NativeScreen, ScreenOptions};
 
     let (link, up_rx, down_tx) = model_link(64);
+    let up_rx = match &a.save_frames {
+        Some(dir) => save_frames(dir.clone(), up_rx)?,
+        None => up_rx,
+    };
     match a.model.as_str() {
         "gemini" => {
             let api_key = std::env::var("GEMINI_API_KEY").context("set GEMINI_API_KEY")?;
@@ -276,6 +283,29 @@ async fn run(a: RunArgs) -> Result<()> {
 
     print_summary(&stats, &metrics);
     Ok(())
+}
+
+/// Sits between the engine and the adapter and writes each frame to disk.
+fn save_frames(
+    dir: std::path::PathBuf,
+    mut rx: mpsc::Receiver<freefall_core::protocol::Uplink>,
+) -> Result<mpsc::Receiver<freefall_core::protocol::Uplink>> {
+    use freefall_core::protocol::Uplink;
+    std::fs::create_dir_all(&dir)?;
+    let (tx, out) = mpsc::channel(64);
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Uplink::Frame(f) = &msg {
+                let path = dir.join(format!("frame-{:05}.jpg", f.seq));
+                let jpeg = f.clone();
+                tokio::task::spawn_blocking(move || std::fs::write(path, &jpeg.jpeg));
+            }
+            if tx.send(msg).await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(out)
 }
 
 #[cfg(not(feature = "native"))]
