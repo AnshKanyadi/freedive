@@ -1,47 +1,49 @@
-# freedive
+<p align="center">
+  <img src="assets/banner.svg" alt="freedive" width="100%">
+</p>
 
-Real-time computer use for any model. freedive watches your screen, sends the model the right frame at the right moment, and turns its tool calls into mouse and keyboard input with a few milliseconds of overhead.
+<p align="center">
+  <a href="https://github.com/AnshKanyadi/freedive/actions/workflows/ci.yml"><img src="https://github.com/AnshKanyadi/freedive/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/macOS-tested-black?logo=apple" alt="macOS">
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-preview-lightgrey" alt="Windows and Linux preview">
+  <img src="https://img.shields.io/badge/rust-2021-orange?logo=rust" alt="Rust">
+</p>
 
-Think OpenAI's Skydive, but open source, model agnostic, and with your sensitive windows blacked out before anything leaves your machine.
+<p align="center"><b>Tell your computer what to do, by voice or text, and watch it happen.</b><br>
+A real-time computer use engine for any vision model. About 25 ms from screen capture to the model, and 1 ms to act.</p>
+
+---
+
+freedive watches your screen, sends the model the right frame at the right moment, and turns its tool calls into mouse and keyboard input. It is a single Rust binary with no browser extension, no VM and no cloud of its own. Windows you mark as private are blacked out before anything leaves your machine.
 
 ```
-$ freedive run --mask 1Password --mask Messages
+$ freedive run
 connecting to gemini-3.1-flash-live-preview ...
+press Escape twice anywhere to stop the agent.
+
 [ready]
-> open a new safari tab and search for the weather in amherst
-  -> press cmd+t (0.4 ms)
-  -> type "weather amherst" (3.1 ms)
-  -> press enter (0.3 ms)
-model: It's 28 degrees and snowing in Amherst.
-[done] searched for the weather
+> Open Safari and go to example.com
+  -> press cmd+space (11.4 ms)
+  -> type "Safari" (0.4 ms)
+  -> press enter (1.0 ms)
+  -> press cmd+l (39.5 ms)
+  -> type "example.com" (1.2 ms)
+  -> press enter (0.1 ms)
+[done] Opened Safari and navigated to example.com.
 ```
 
-## Why it's fast
+## Highlights
 
-Most computer-use agents run a loop: screenshot, upload, wait, click, repeat. Streaming model APIs take individual frames (Gemini Live takes about one per second), so speed comes from picking the right frame and the right moment to send it:
+- **Any model.** Gemini Live and OpenAI Realtime over streaming sockets, plus Gemini, OpenAI, Anthropic, OpenRouter and local models (Ollama, LM Studio, vLLM) one step at a time.
+- **Voice for every model.** Talk instead of typing. A speech detector that adapts to the room hears a whisper and ignores the fan. Gemini Live hears you directly and answers out loud. Other models get your words through speech to text.
+- **Fast.** Frames go out when the screen settles, not on a timer, and a fresh one goes out right after every action. A captured frame reaches the model adapter in about 25 ms (median on a MacBook), and actions execute in about 1 ms.
+- **Replay.** A request that finished once can run again without the model, step by step, as long as the screen still matches.
+- **Background mode.** Point it at one app on macOS and it works there through accessibility actions while you keep using your mouse elsewhere.
+- **You stay in charge.** Escape twice stops everything. Touching the mouse pauses the agent. Sensitive actions wait for your yes.
+- **Measured.** `freedive bench` runs real tasks on your desktop, checks the end state with the OS, and reports pass rate and latency.
 
-- **Event driven frames.** Nothing is sent on a timer. A frame goes out when the screen changed and then stopped changing. Static screen, zero frames.
-- **Post-action priority.** The first settled frame after an action is the one the model is waiting for, so it goes out the moment the rate limit allows.
-- **Latest only.** If anything downstream is slow, stale frames are dropped. The model never reacts to the past.
-- **Cheap change detection.** 32x32 tile diff with whole-row early exit.
-- **Push based capture.** ScreenCaptureKit on macOS and DXGI on Windows deliver frames only when pixels change, downscaled by the compositor.
-
-## Engine overhead
-
-`freedive bench` drives the full pipeline with a synthetic screen and a scripted model, so the numbers are pure engine cost.
-
-2560x1440 source, 2 core cloud VM:
-
-| stage | p50 | p99 |
-|---|---|---|
-| diff | 1.4 ms | 2.1 ms |
-| encode (to 1280 px JPEG) | 12.5 ms | 20.8 ms |
-| settled frame to wire | 14.2 ms | 20.9 ms |
-| execute action | < 0.1 ms | < 0.1 ms |
-
-Run it on your machine: `cargo run --release -- bench`
-
-## Install
+## Quick start
 
 ```
 git clone https://github.com/AnshKanyadi/freedive
@@ -50,75 +52,134 @@ cargo build --release
 ./target/release/freedive doctor
 ```
 
-macOS needs Screen Recording and Accessibility permission for your terminal (System Settings > Privacy & Security). `doctor` tells you what is missing.
-
-Windows and Linux build and pass the tests in CI, but have not been tried on a real desktop yet. On Linux, install the development packages listed in `.github/workflows/ci.yml` first. The double Escape kill switch on Linux works in X11 sessions only. Background mode (`--app`) and the benchmark checks are macOS only.
-
-## Use
+On macOS, give your terminal Screen Recording and Accessibility permission (System Settings > Privacy & Security). `doctor` checks capture, input and API keys and tells you what is missing.
 
 ```
-export GEMINI_API_KEY=...
-freedive run                         # type requests in the terminal
-freedive run --mask "1Password"      # black out an app's windows
-freedive run --monitor 1             # pick a monitor (see doctor)
-freedive capture-test                # how fast can this machine capture and encode
-freedive bench                       # engine overhead with a fake model
+export GEMINI_API_KEY=...            # the free tier is enough to try it
+freedive run                         # type requests
+freedive run --voice                 # talk instead
+freedive run --task "open the downloads folder in finder"
+freedive tray                        # menu bar app
 ```
-
-## Menu bar
-
-```
-freedive tray
-```
-
-Puts an icon in the menu bar. Choose New request to type one, or Listen to talk. Actions that need your approval pop up an Allow or Deny prompt. Stop ends the current request, and double Escape still works.
 
 ## Models
 
-Pick one with `--model provider:model` (or `FREEDIVE_MODEL`):
+Pick one with `--model provider:model` or `FREEDIVE_MODEL`.
 
-```
-freedive run --model gemini-live                          # default, Gemini Live streaming
-freedive run --model gemini:gemini-3-flash-preview        # Gemini, one request per step
-freedive run --model openai:<model>                       # OPENAI_API_KEY
-freedive run --model openai-realtime:gpt-realtime-2       # OPENAI_API_KEY
-freedive run --model anthropic:<model>                    # ANTHROPIC_API_KEY
-freedive run --model openrouter:<vendor/model>            # OPENROUTER_API_KEY
-freedive run --model ollama:qwen2.5vl:7b                  # local, no key
-freedive run --model openai-compatible:<model> --base-url http://host:port/v1
-```
+| Model | Flag | Key | Voice |
+|---|---|---|---|
+| Gemini Live (default) | `gemini-live` | `GEMINI_API_KEY` | native, with spoken replies |
+| OpenAI Realtime | `openai-realtime:gpt-realtime-2` | `OPENAI_API_KEY` | speech to text |
+| Gemini | `gemini:gemini-3-flash-preview` | `GEMINI_API_KEY` | speech to text |
+| OpenAI | `openai:<model>` | `OPENAI_API_KEY` | speech to text |
+| Anthropic | `anthropic:<model>` | `ANTHROPIC_API_KEY` | speech to text |
+| OpenRouter | `openrouter:<vendor/model>` | `OPENROUTER_API_KEY` | speech to text |
+| Ollama | `ollama:qwen2.5vl:7b` | none | speech to text |
+| Any OpenAI compatible server | `openai-compatible:<model> --base-url http://host:port/v1` | optional | speech to text |
 
-The model needs to accept images. Tested end to end so far: `gemini-live`. The `gemini` step adapter has been checked against the live API outside freedive. The OpenAI, Realtime, Anthropic and local adapters are unit tested against the documented request and response shapes but have not been run against the live APIs yet.
+The model has to accept images. Speech to text uses OpenAI for OpenAI models when `OPENAI_API_KEY` is set and Gemini otherwise. Choose with `--stt gemini` or `--stt openai`.
 
-While it runs:
+Every adapter in this table except Anthropic, OpenRouter and the local servers has completed the real task benchmark below.
 
-- With `--voice`, speak instead of typing (Gemini Live). The model answers out loud. Use headphones or `--mute` if it keeps hearing itself.
-- With `--app Safari`, freedive sees and controls only that app and never moves your mouse, so you can keep working in other apps (macOS).
-- With `--replay`, a request that finished once is replayed next time without the model, step by step, as long as the screen matches what it looked like before. The first mismatch hands over to the model. Traces are kept in `~/.freedive/traces` and contain what was typed.
-- Press Escape twice anywhere to stop the agent. Held mouse buttons are released and nothing else runs.
-- Move the mouse and the agent pauses. Type to continue.
-- Anything the model marks as sensitive (send, delete, buy) and shortcuts like `cmd+q` wait for you to type `y`.
-- `/stats` prints latency histograms. `/quit` or Ctrl+C stops.
+## Using it
+
+| | |
+|---|---|
+| `--voice` | Talk instead of typing. Use headphones, or `--mute` to silence spoken replies. |
+| `--mask 1Password` | Black out that app's windows in every frame. Repeat for more apps. |
+| `--app Safari` | Background mode: see and control only that app, without moving your mouse (macOS). |
+| `--replay` | Replay requests that finished before. Traces live in `~/.freedive/traces` and include typed text. |
+| `--monitor 1` | Pick a display. `doctor` lists them. |
+| `--task "..." --timeout 60` | Run one request and exit, for scripts. |
+| `--json-events` | One JSON object per event on stdout, for building your own UI. |
+
+While it runs, `/stats` prints latency histograms and `/quit` or Ctrl+C stops.
+
+### Safety
+
+- **Kill switch.** Press Escape twice, in any app, to stop the agent at once. Held mouse buttons are released.
+- **Takeover.** Move the mouse and the agent pauses. Type a new request to continue.
+- **Confirmation.** Anything the model marks as sensitive (sending, deleting, buying) and dangerous shortcuts like `cmd+q` wait for you to approve.
+- **Masking.** Masked windows are blacked out on your machine before the frame is encoded.
+- **Honest endings.** If the model says it is done right after an action that changed nothing on screen, it is told to look again.
+
+### Menu bar
+
+`freedive tray` puts an icon in the menu bar (or the system tray on Windows and Linux). Choose New request to type one or Listen to talk. Approvals pop up as an Allow or Deny dialog. Each request runs in its own `freedive run` process, so a crash cannot take the menu down.
+
+## How it works
+
+<p align="center">
+  <img src="assets/architecture.svg" alt="Capture, tile differ, pacer and encoder feed the model. Tool calls flow back through the engine and executor to your desktop." width="100%">
+</p>
+
+Most computer use agents loop: screenshot, upload, wait, click, repeat. Streaming models take about one frame per second, so speed comes from sending the right frame at the right moment.
+
+- **Event driven frames.** A frame goes out when the screen changed and then stopped changing. A still screen sends nothing.
+- **The frame after an action comes first.** It is the one the model is waiting for, so it skips the queue the moment the rate limit allows.
+- **Newest only.** If anything downstream is slow, stale frames are dropped. The model never reacts to the past.
+- **Cheap change detection.** A 32 px tile diff that stops at the first changed row costs under a millisecond per frame.
+- **Pushed capture.** ScreenCaptureKit on macOS and DXGI on Windows deliver frames as the screen changes.
+- **No dead loops.** Repeating an action that changed nothing is refused, so the model has to try something else.
+
+[SPEC.md](SPEC.md) has the full design.
 
 ## Benchmarks
 
+`freedive bench --tasks tasks` runs real tasks on your desktop (open an app, a folder or a page, follow a link, use a site's search box) and checks the end state with the OS, so a model that says "done" without doing the work fails.
+
+Results on a MacBook Pro (M3 Pro, macOS 26), December 2026:
+
+| Model | Mode | Passed | Model think, p50 | Request to first action, p50 | Time per passed task, p50 |
+|---|---|---|---|---|---|
+| `gemini-3.1-flash-live-preview` | streaming | 13 / 18 | 691 ms | 1.16 s | 7.0 s |
+| `gpt-realtime-2` | streaming | 5 / 6 | 751 ms | 1.26 s | 8.3 s |
+| `gpt-5.4-mini` | step | 4 / 6 | 834 ms | 1.29 s | 8.6 s |
+| `gemini-3-flash-preview` | step | 4 / 6 | 1090 ms | 2.60 s | 13.4 s |
+
+The hardest task, following one link inside a long Wikipedia article, is where most failures happen. Both Gemini 3 Flash failures were free tier quota errors, not wrong actions.
+
+<p align="center">
+  <img src="assets/latency.svg" alt="Median time per step: frame captured to model 25 ms, model decides 691 ms, action executes 1 ms, action to next frame 508 ms." width="100%">
+</p>
+
+**Replay.** With `--replay`, three of the six tasks (Finder, Calendar and the Wikipedia search) finished entirely from a saved trace on a later run, in 1.3 to 2.9 s with no model call, against 2.9 to 12 s with the model. When the screen did not match, replay handed over to the model and the task still passed.
+
+**Engine alone.** `freedive bench` without `--tasks` drives the pipeline with a synthetic 2560x1440 screen and a scripted model. On the same machine: diff 1.9 ms, encode to a 1280 px JPEG 24 ms, frame captured to model 28 ms, action execution under 0.1 ms (p50).
+
+Run them yourself:
+
 ```
-freedive bench --tasks tasks --model gemini-live --runs 3 --out bench/gemini-live.jsonl
+freedive bench                                              # engine only, no model, no screen
+freedive bench --tasks tasks --model gemini-live --runs 3   # real tasks, leave the machine alone
 ```
 
-Runs every task in `tasks/` on your real desktop (open apps and web pages only), checks the end state and prints pass rate and latency. Leave the machine alone while it runs. Double Escape stops it. The first run asks for permission to control Safari, Finder and System Events, which the checks use.
+Double Escape stops a benchmark. The first run asks for permission to control Safari, Finder and System Events, which the checks use.
 
-`freedive bench` without `--tasks` measures engine overhead alone, with synthetic frames and a mock model.
+## Platforms
 
-## Layout
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Capture, input, models, voice | tested | builds, CI | builds, CI (X11) |
+| Kill switch | tested | builds, CI | X11 only |
+| Menu bar or tray | tested | builds, CI | builds, CI |
+| Background mode (`--app`) | tested | not yet | not yet |
+| Real task benchmark checks | tested | not yet | not yet |
+
+Windows and Linux compile and pass the test suite in CI on every push but have not been run on a real desktop yet. Reports are welcome. On Linux, install the packages listed in [ci.yml](.github/workflows/ci.yml) first.
+
+## Project layout
 
 ```
-crates/core   diffing, pacing, encoding, actions, engine. No platform code, fully tested.
-crates/cli    xcap capture, enigo input, cpal audio, model adapters, CLI.
+crates/core   engine, diffing, pacing, encoding, actions, replay, audio. No OS code, fully unit tested.
+crates/cli    capture, input, audio devices, model adapters, tray, benchmark harness, CLI.
+tasks/        real desktop tasks for freedive bench, each with an automatic check.
 ```
 
-See [SPEC.md](SPEC.md) for the design and roadmap.
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)
