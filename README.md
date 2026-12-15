@@ -11,7 +11,7 @@
 </p>
 
 <p align="center"><b>Tell your computer what to do, by voice or text, and watch it happen.</b><br>
-A real-time computer use engine for any vision model. About 25 ms from screen capture to the model, and 1 ms to act.</p>
+An open source alternative to OpenAI's Skydive. A real-time computer use engine for any vision model: about 25 ms from screen capture to the model, and 1 ms to act.</p>
 
 ---
 
@@ -42,6 +42,16 @@ press Escape twice anywhere to stop the agent.
 - **Background mode.** Point it at one app on macOS and it works there through accessibility actions while you keep using your mouse elsewhere.
 - **You stay in charge.** Escape twice stops everything. Touching the mouse pauses the agent. Sensitive actions wait for your yes.
 - **Measured.** `freedive bench` runs real tasks on your desktop, checks the end state with the OS, and reports pass rate and latency.
+
+## How it compares
+
+<p align="center">
+  <img src="assets/compare.svg" alt="freedive next to OpenAI's Skydive. Skydive is closed, inside the ChatGPT app, OpenAI models only, on a ChatGPT Pro or Business plan with a weekly cap, macOS with Windows announced. freedive is open source under MIT, runs Gemini, OpenAI, Anthropic, OpenRouter and local models on your own API keys with no cap, on macOS with Windows and Linux in preview, and can replay a finished task without the model." width="100%">
+</p>
+
+Skydive showed that computer use can feel live: the model watches your screen, hears you, and acts as you talk. freedive is that idea as an open engine. Bring any model, including one running on your own machine, pay your provider directly, and read every line of what touches your mouse and keyboard.
+
+freedive is an independent project and is not affiliated with OpenAI.
 
 ## Install
 
@@ -144,6 +154,10 @@ Most computer use agents loop: screenshot, upload, wait, click, repeat. Streamin
 
 Results on a MacBook Pro (M3 Pro, macOS 26), December 2026:
 
+<p align="center">
+  <img src="assets/benchmarks.svg" alt="Tasks passed: Gemini Live 13 of 18, OpenAI Realtime 5 of 6, gpt-5.4-mini 4 of 6, Gemini 3 Flash 4 of 6. Median time from request to first action: 1.16 s, 1.26 s, 1.29 s and 2.60 s." width="100%">
+</p>
+
 | Model | Mode | Passed | Model think, p50 | Request to first action, p50 | Time per passed task, p50 |
 |---|---|---|---|---|---|
 | `gemini-3.1-flash-live-preview` | streaming | 13 / 18 | 691 ms | 1.16 s | 7.0 s |
@@ -155,6 +169,10 @@ The hardest task, following one link inside a long Wikipedia article, is where m
 
 <p align="center">
   <img src="assets/latency.svg" alt="Median time per step: frame captured to model 25 ms, model decides 691 ms, action executes 1 ms, action to next frame 508 ms." width="100%">
+</p>
+
+<p align="center">
+  <img src="assets/replay.svg" alt="Replay against the model: Finder 1.3 s instead of 2.9 s, Calendar 2.8 s instead of 5.5 s, Wikipedia search 2.9 s instead of 12.0 s." width="100%">
 </p>
 
 **Replay.** With `--replay`, three of the six tasks (Finder, Calendar and the Wikipedia search) finished entirely from a saved trace on a later run, in 1.3 to 2.9 s with no model call, against 2.9 to 12 s with the model. When the screen did not match, replay handed over to the model and the task still passed.
