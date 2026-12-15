@@ -96,6 +96,7 @@ pub fn check_failure(c: &Check, o: &Observed) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
 fn osascript(script: &str) -> Option<String> {
     let out = Command::new("osascript")
         .arg("-e")

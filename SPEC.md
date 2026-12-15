@@ -228,7 +228,18 @@ On macOS the session's screen is the app's largest visible window (xcap window c
 Needs Accessibility permission. Apps that ignore posted events (some games and Electron views) only work where accessibility can press.
 
 **M9: Windows and Linux**
-Verified capture, input and permissions checks on Windows 11 and a Wayland plus an X11 Linux desktop. CI builds and tests on all three.
+Done without hardware to test on:
+- CI (`.github/workflows/ci.yml`) runs fmt, clippy with `-D warnings` and the tests on macOS, Windows and Ubuntu, plus a Linux build without the menu bar.
+- `freedive-core` passes clippy for the Linux and Windows targets from macOS.
+- `super`, `win` and `windows` in a shortcut are the Windows or Super key (`Modifier::Super`), separate from `cmd`, which stays ctrl off macOS.
+- The system prompt names the shortcuts of the OS it runs on (Spotlight on macOS, the win key on Windows, super on Linux).
+- The Linux kill switch reads the X11 keymap through xcb, looking up the Escape keycode. Wayland sessions refuse, since Wayland does not let clients read global key state. Use `--no-kill-switch` there.
+
+Still open, and needing a Windows 11 machine and a Linux desktop:
+- Verified live runs of capture, input and the kill switch.
+- Background mode with UI Automation and AT-SPI.
+- Benchmark checks (they use AppleScript).
+- A Wayland kill switch through the global shortcuts portal.
 
 **Later**
 MCP server mode, ScreenCaptureKit dirty rects, crop and zoom tool, overlay for annotations.

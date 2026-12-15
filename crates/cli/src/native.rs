@@ -294,6 +294,8 @@ fn modifier(m: Modifier) -> enigo::Key {
         Modifier::Cmd => enigo::Key::Control,
         Modifier::Ctrl => enigo::Key::Control,
         Modifier::Alt => enigo::Key::Alt,
+        // Meta is the Windows key on Windows and Super on Linux.
+        Modifier::Super => enigo::Key::Meta,
         Modifier::Shift => enigo::Key::Shift,
     }
 }
@@ -438,7 +440,51 @@ pub fn escape_down() -> Option<bool> {
     Some(unsafe { GetAsyncKeyState(VK_ESCAPE) } < 0)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// X11 only. Wayland does not let a client read global key state, so there
+/// it stays unsupported and the run asks for --no-kill-switch.
+#[cfg(target_os = "linux")]
+pub fn escape_down() -> Option<bool> {
+    use std::cell::RefCell;
+    const ESCAPE_KEYSYM: u32 = 0xff1b;
+
+    fn open_x() -> Option<(xcb::Connection, u8)> {
+        if std::env::var("XDG_SESSION_TYPE").ok().as_deref() == Some("wayland") {
+            return None;
+        }
+        let (conn, _) = xcb::Connection::connect(None).ok()?;
+        let setup = conn.get_setup();
+        let (min, max) = (setup.min_keycode(), setup.max_keycode());
+        let cookie = conn.send_request(&xcb::x::GetKeyboardMapping {
+            first_keycode: min,
+            count: max - min + 1,
+        });
+        let reply = conn.wait_for_reply(cookie).ok()?;
+        let per = reply.keysyms_per_keycode().max(1) as usize;
+        // Keycodes depend on the keyboard, so look Escape up instead of assuming 9.
+        let code = reply
+            .keysyms()
+            .chunks(per)
+            .position(|ks| ks.contains(&ESCAPE_KEYSYM))
+            .map(|i| min + i as u8)
+            .unwrap_or(9);
+        Some((conn, code))
+    }
+
+    thread_local! {
+        static X: RefCell<Option<Option<(xcb::Connection, u8)>>> = const { RefCell::new(None) };
+    }
+    X.with(|x| {
+        let mut x = x.borrow_mut();
+        let (conn, code) = x.get_or_insert_with(open_x).as_ref()?;
+        let reply = conn
+            .wait_for_reply(conn.send_request(&xcb::x::QueryKeymap {}))
+            .ok()?;
+        let keys = reply.keys();
+        Some(keys[(*code / 8) as usize] & (1 << (*code % 8)) != 0)
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn escape_down() -> Option<bool> {
     None
 }
@@ -447,7 +493,12 @@ pub fn escape_down() -> Option<bool> {
 /// cannot read the key.
 pub fn watch_kill_switch(kill: Arc<freedive_core::kill::KillSignal>) -> Result<(), String> {
     if escape_down().is_none() {
-        return Err("the double Escape kill switch is not supported on this platform yet".into());
+        let why = if cfg!(target_os = "linux") {
+            "the double Escape kill switch needs an X11 session (Wayland does not let apps read global keys)"
+        } else {
+            "the double Escape kill switch is not supported on this platform yet"
+        };
+        return Err(why.into());
     }
     thread::Builder::new()
         .name("kill-switch".into())

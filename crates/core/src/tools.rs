@@ -151,11 +151,49 @@ press_keys needs sensitive=true too.
 - Every tool result includes a screenshot taken after the action. Look at it before the next step: \
 check that the last action did what you expected, and if it did not, try something else. If the \
 screen is still loading, call wait.
-- Prefer keyboard shortcuts to clicking when they exist (cmd+space to open an app by name, cmd+t, \
-cmd+l, enter). Only click on things you can see in the latest screenshot.
+- Prefer keyboard shortcuts to clicking when they exist ({shortcuts}). Only click on things you can \
+see in the latest screenshot.
 - Keep spoken replies short. Act first, talk after.
 - Call done only after the latest screenshot shows the task is finished, or when it cannot be done. \
 Say which in the summary.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Mac,
+    Windows,
+    Linux,
+}
+
+impl Os {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Os::Mac
+        } else if cfg!(windows) {
+            Os::Windows
+        } else {
+            Os::Linux
+        }
+    }
+}
+
+/// The system prompt with shortcut advice for this OS. The model's `cmd` is
+/// sent as ctrl off macOS, so browser shortcuts read the same everywhere.
+pub fn system_prompt(os: Os) -> String {
+    let shortcuts = match os {
+        Os::Mac => {
+            "this is macOS: cmd+space then the app name and enter opens an app, cmd+t, cmd+l, enter"
+        }
+        Os::Windows => {
+            "this is Windows: press win, type the app name and press enter to open an app, ctrl+t, \
+             ctrl+l, enter, alt+tab"
+        }
+        Os::Linux => {
+            "this is Linux: press super, type the app name and press enter to open an app on most \
+             desktops, ctrl+t, ctrl+l, enter"
+        }
+    };
+    SYSTEM_PROMPT.replace("{shortcuts}", shortcuts)
+}
 
 impl ParamType {
     fn json_schema(self) -> &'static str {
@@ -214,6 +252,15 @@ pub fn json_schema_tools() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_names_the_shortcuts_of_each_os() {
+        let mac = system_prompt(Os::Mac);
+        assert!(mac.contains("cmd+space") && !mac.contains('{'));
+        let win = system_prompt(Os::Windows);
+        assert!(win.contains("press win") && !win.contains("cmd+space") && !win.contains('{'));
+        assert!(system_prompt(Os::Linux).contains("press super"));
+    }
     use crate::action::Command;
 
     #[test]

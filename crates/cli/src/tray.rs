@@ -1,5 +1,7 @@
 //! Menu bar app. Each request runs as a `freedive run --json-events` child,
 //! so the tray shares the CLI's engine, permissions, kill switch and replay.
+// Without the tray feature only the tests use the state below.
+#![cfg_attr(not(feature = "tray"), allow(dead_code))]
 
 use serde_json::Value;
 

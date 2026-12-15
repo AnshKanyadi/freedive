@@ -463,7 +463,7 @@ async fn connect_model(
 
     let spec = providers::parse_spec(&a.model, a.base_url.as_deref())?;
     let key = spec.api_key()?;
-    let mut prompt = tools::SYSTEM_PROMPT.to_string();
+    let mut prompt = tools::system_prompt(tools::Os::current());
     if let Some(app) = &a.app {
         prompt.push_str(&background::prompt_note(app));
     }

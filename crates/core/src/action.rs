@@ -13,10 +13,13 @@ pub enum MouseButton {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Modifier {
+    /// The primary shortcut key: cmd on macOS, ctrl elsewhere.
     Cmd,
     Ctrl,
     Alt,
     Shift,
+    /// The Windows or Super key.
+    Super,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +61,9 @@ impl KeyCombo {
         for part in s.split('+').map(str::trim).filter(|p| !p.is_empty()) {
             let lower = part.to_ascii_lowercase();
             let m = match lower.as_str() {
-                "cmd" | "command" | "meta" | "super" | "win" => Some(Modifier::Cmd),
+                "cmd" | "command" | "meta" => Some(Modifier::Cmd),
+                // The Windows key or Linux Super key. On macOS it is the same as cmd.
+                "super" | "win" | "windows" => Some(Modifier::Super),
                 "ctrl" | "control" => Some(Modifier::Ctrl),
                 "alt" | "option" | "opt" => Some(Modifier::Alt),
                 "shift" => Some(Modifier::Shift),
@@ -197,6 +202,7 @@ impl KeyCombo {
             .map(|m| {
                 match m {
                     Modifier::Cmd => "cmd",
+                    Modifier::Super => "super",
                     Modifier::Ctrl => "ctrl",
                     Modifier::Alt => "alt",
                     Modifier::Shift => "shift",
@@ -347,6 +353,8 @@ mod tests {
     fn parses_combos() {
         let k = KeyCombo::parse("Cmd+Shift+T").unwrap();
         assert_eq!(k.mods, vec![Modifier::Cmd, Modifier::Shift]);
+        let w = KeyCombo::parse("win").unwrap();
+        assert_eq!((w.mods, w.key), (vec![Modifier::Super], None));
         assert_eq!(k.key, Some(Key::Char('t')));
         assert_eq!(
             KeyCombo::parse("enter").unwrap().key,

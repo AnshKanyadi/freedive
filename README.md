@@ -52,6 +52,8 @@ cargo build --release
 
 macOS needs Screen Recording and Accessibility permission for your terminal (System Settings > Privacy & Security). `doctor` tells you what is missing.
 
+Windows and Linux build and pass the tests in CI, but have not been tried on a real desktop yet. On Linux, install the development packages listed in `.github/workflows/ci.yml` first. The double Escape kill switch on Linux works in X11 sessions only. Background mode (`--app`) and the benchmark checks are macOS only.
+
 ## Use
 
 ```

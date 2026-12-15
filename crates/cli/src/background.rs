@@ -2,6 +2,8 @@
 //! keyboard. Frames come from that app's window only. Clicks go through the
 //! accessibility API where the element supports it, and everything else is
 //! posted to the app's process, so the real cursor never moves.
+// Off macOS only the prompt note and the tests use what is below.
+#![cfg_attr(not(all(target_os = "macos", feature = "native")), allow(dead_code))]
 
 use freedive_core::action::{Key, KeyCombo, Modifier, NamedKey};
 
@@ -126,7 +128,7 @@ pub fn flags(combo: &KeyCombo) -> u64 {
             Modifier::Shift => 0x0002_0000,
             Modifier::Ctrl => 0x0004_0000,
             Modifier::Alt => 0x0008_0000,
-            Modifier::Cmd => 0x0010_0000,
+            Modifier::Cmd | Modifier::Super => 0x0010_0000,
         }
     })
 }

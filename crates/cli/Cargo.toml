@@ -27,4 +27,8 @@ xcap = { version = "0.10.1", optional = true }
 default = ["native", "tray"]
 # Menu bar app. On Linux it needs the GTK 3 and xdo development packages.
 tray = ["native", "dep:tray-icon", "dep:tao"]
-native = ["dep:xcap", "dep:enigo", "dep:cpal"]
+native = ["dep:xcap", "dep:enigo", "dep:cpal", "dep:xcb"]
+
+# The Linux kill switch reads the X11 keymap. xcap already depends on xcb there.
+[target.'cfg(target_os = "linux")'.dependencies]
+xcb = { version = "1.7", optional = true }
