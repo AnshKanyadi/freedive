@@ -1,0 +1,83 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    env:
+      # A step cannot test its own env in its if, so the check lives here.
+      SIGN: ${{ secrets.MACOS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: build
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          name=freedive-${GITHUB_REF_NAME#v}-macos-universal
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          mkdir -p "dist/$name"
+          lipo -create -output "dist/$name/freedive" \
+            target/aarch64-apple-darwin/release/freedive \
+            target/x86_64-apple-darwin/release/freedive
+          cp README.md LICENSE "dist/$name/"
+
+      # Signing runs only when the secrets exist, so forks and first releases still get a binary.
+      - name: sign and notarize
+        env:
+          CERT: ${{ secrets.MACOS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        if: env.SIGN == 'true'
+        run: |
+          keychain=$RUNNER_TEMP/build.keychain-db
+          keychain_password=$(uuidgen)
+          echo "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)
+
+          codesign --force --options runtime --timestamp \
+            --entitlements crates/cli/entitlements.plist \
+            --sign "$identity" "dist/$NAME/freedive"
+          codesign --verify --strict --verbose=2 "dist/$NAME/freedive"
+
+          echo "$API_KEY" | base64 --decode > "$RUNNER_TEMP/key.p8"
+          ditto -c -k "dist/$NAME/freedive" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$RUNNER_TEMP/key.p8" --key-id "$API_KEY_ID" --issuer "$API_ISSUER" --wait
+          rm "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/key.p8"
+
+      - name: package
+        run: |
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+
+      # A draft, so the notes and files can be checked before anyone sees them.
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" '$0 ~ "^## \\[?"v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --title "freedive $version" --notes-file notes.md \
+            "dist/$NAME.tar.gz" "dist/$NAME.tar.gz.sha256"

@@ -29,3 +29,11 @@ All four must pass before a pull request is merged. CI runs them on macOS, Windo
 ## Commit messages
 
 A few lowercase words in the imperative, such as `fix retina mapping` or `add tile differ`.
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml` and add a section for it to `CHANGELOG.md`.
+2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The release workflow builds a universal macOS binary and opens a draft release with the changelog section as notes. Check it, then publish.
+
+The binary is signed and notarized when these repository secrets are set: `MACOS_CERTIFICATE` (a base64 Developer ID Application `.p12`), `MACOS_CERTIFICATE_PASSWORD`, and an App Store Connect API key as `APPLE_API_KEY` (base64 `.p8`), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. Without them the release is unsigned. `scripts/sign-macos.sh` does the same build, signing and notarization locally.
