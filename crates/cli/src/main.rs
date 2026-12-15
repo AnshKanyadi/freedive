@@ -3,6 +3,7 @@
 mod gemini;
 #[cfg(feature = "native")]
 mod native;
+mod providers;
 
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand};
@@ -82,17 +83,15 @@ impl Tuning {
 
 #[derive(Args)]
 struct RunArgs {
-    /// Model backend: gemini or mock.
-    #[arg(long, default_value = "gemini")]
+    /// Model as provider:model, for example gemini-live:gemini-3.1-flash-live-preview,
+    /// gemini:gemini-3-flash-preview, openai:<model>, anthropic:<model>, ollama:<model>,
+    /// openrouter:<vendor/model>, or mock.
+    #[arg(long, env = "FREEDIVE_MODEL", default_value = "gemini-live")]
     model: String,
-    /// Model name passed to the backend.
-    #[arg(
-        long,
-        env = "FREEDIVE_MODEL",
-        default_value = "gemini-3.1-flash-live-preview"
-    )]
-    model_name: String,
-    /// Ask for TEXT replies instead of AUDIO (only some models allow it).
+    /// Override the provider's API address (local servers, proxies, openai-compatible).
+    #[arg(long)]
+    base_url: Option<String>,
+    /// Ask a live model for TEXT replies instead of AUDIO (only some models allow it).
     #[arg(long)]
     text_replies: bool,
     /// Black out windows of this app before anything is sent. Repeatable.
@@ -193,8 +192,6 @@ fn model_link(
 
 #[cfg(feature = "native")]
 async fn run(a: RunArgs) -> Result<()> {
-    use anyhow::Context;
-    use freedive_core::tools;
     use native::{NativeInput, NativeScreen, ScreenOptions};
 
     let (link, up_rx, down_tx) = model_link(64);
@@ -202,36 +199,7 @@ async fn run(a: RunArgs) -> Result<()> {
         Some(dir) => save_frames(dir.clone(), up_rx)?,
         None => up_rx,
     };
-    match a.model.as_str() {
-        "gemini" => {
-            let api_key = std::env::var("GEMINI_API_KEY").context("set GEMINI_API_KEY")?;
-            let cfg = gemini::GeminiConfig {
-                api_key,
-                model: a.model_name.clone(),
-                system_prompt: tools::SYSTEM_PROMPT.to_string(),
-                modality: if a.text_replies { "TEXT" } else { "AUDIO" }.to_string(),
-            };
-            eprintln!("connecting to {} ...", a.model_name);
-            gemini::connect(cfg, up_rx, down_tx).await?;
-        }
-        "mock" => {
-            mock::spawn(
-                MockConfig {
-                    think: Duration::from_millis(300),
-                    script: vec![
-                        ("move_mouse".into(), json!({"x": 500, "y": 500})),
-                        (
-                            "done".into(),
-                            json!({"summary": "moved the mouse to the middle"}),
-                        ),
-                    ],
-                },
-                up_rx,
-                down_tx,
-            );
-        }
-        other => bail!("unknown model backend `{other}`"),
-    }
+    connect_model(&a, up_rx, down_tx).await?;
 
     let mut engine_cfg = a.tuning.engine();
     if !a.no_kill_switch {
@@ -330,6 +298,79 @@ fn save_frames(
         }
     });
     Ok(out)
+}
+
+/// Starts the adapter for `--model` on the given link.
+async fn connect_model(
+    a: &RunArgs,
+    up_rx: mpsc::Receiver<freedive_core::protocol::Uplink>,
+    down_tx: mpsc::Sender<freedive_core::protocol::Downlink>,
+) -> Result<()> {
+    use freedive_core::{step, tools};
+    use providers::Kind;
+
+    let spec = providers::parse_spec(&a.model, a.base_url.as_deref())?;
+    let key = spec.api_key()?;
+    let prompt = tools::SYSTEM_PROMPT.to_string();
+    let key_or_fail = || {
+        key.clone()
+            .ok_or_else(|| anyhow::anyhow!("missing API key"))
+    };
+    match spec.kind {
+        Kind::GeminiLive => {
+            let cfg = gemini::GeminiConfig {
+                api_key: key_or_fail()?,
+                model: spec.model.clone(),
+                system_prompt: prompt,
+                modality: if a.text_replies { "TEXT" } else { "AUDIO" }.to_string(),
+            };
+            eprintln!("connecting to {} ...", spec.model);
+            gemini::connect(cfg, up_rx, down_tx).await?;
+        }
+        Kind::Gemini => {
+            let m = providers::gemini_step::GeminiStep::new(
+                &spec.base_url,
+                &spec.model,
+                key_or_fail()?,
+                prompt,
+            );
+            eprintln!("using {} in step mode", spec.model);
+            step::spawn(m, up_rx, down_tx);
+        }
+        Kind::OpenAi => {
+            let m = providers::openai::OpenAiChat::new(&spec.base_url, &spec.model, key, prompt);
+            eprintln!("using {} at {} in step mode", spec.model, spec.base_url);
+            step::spawn(m, up_rx, down_tx);
+        }
+        Kind::Anthropic => {
+            let m = providers::anthropic::AnthropicMessages::new(
+                &spec.base_url,
+                &spec.model,
+                key_or_fail()?,
+                prompt,
+            );
+            eprintln!("using {} in step mode", spec.model);
+            step::spawn(m, up_rx, down_tx);
+        }
+        Kind::OpenAiRealtime => bail!("openai-realtime is not wired up yet"),
+        Kind::Mock => {
+            mock::spawn(
+                MockConfig {
+                    think: Duration::from_millis(300),
+                    script: vec![
+                        ("move_mouse".into(), json!({"x": 500, "y": 500})),
+                        (
+                            "done".into(),
+                            json!({"summary": "moved the mouse to the middle"}),
+                        ),
+                    ],
+                },
+                up_rx,
+                down_tx,
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "native"))]

@@ -294,7 +294,9 @@ mod tests {
         up_tx.send(frame(3)).await.unwrap();
         up_tx.send(result("a")).await.unwrap();
         // Missing ids get filled in so results can be matched.
-        assert!(matches!(next(&mut down_rx).await, Downlink::ToolCall { id, name, .. } if id == "call_1" && name == "done"));
+        assert!(
+            matches!(next(&mut down_rx).await, Downlink::ToolCall { id, name, .. } if id == "call_1" && name == "done")
+        );
 
         let seen = seen.lock();
         assert_eq!(seen[0][0].image().unwrap().seq, 2);
@@ -324,7 +326,11 @@ mod tests {
         next(&mut down_rx).await;
         up_tx.send(result("a")).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(seen.lock().len(), 1, "must not call the model with half the results");
+        assert_eq!(
+            seen.lock().len(),
+            1,
+            "must not call the model with half the results"
+        );
         up_tx.send(result("b")).await.unwrap();
         assert!(matches!(next(&mut down_rx).await, Downlink::TurnDone));
         assert!(matches!(&seen.lock()[1][2], Turn::Results { results, .. } if results.len() == 2));
