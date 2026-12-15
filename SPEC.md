@@ -217,7 +217,15 @@ Traces contain typed text and 32 column thumbnails of the screen, which is why r
 `freedive tray` (tray-icon and tao, `tray` cargo feature, on by default). The menu shows the current status and has New request, Listen (voice), Allow, Deny, Stop, Replay finished requests and Quit. Each request runs as a child `freedive run --json-events --task ...` (or `--voice` for Listen), so the tray uses the same engine, permissions, kill switch and replay as the CLI, and a crash in a session cannot take the menu down. `--json-events` prints one JSON object per engine event on stdout. The tray answers confirmations by writing `y` or `n` to the child's stdin and stops it with `/quit`, ending it after 5 s if it does not exit. Text entry and the allow prompt use native dialogs (AppleScript, PowerShell, zenity) rather than a GUI toolkit. Session logs go to `~/.freedive/tray.log`. On Linux the build needs the GTK 3 and appindicator development packages; `--no-default-features --features native` builds without the tray.
 
 **M8: background mode**
-Act inside one target app without moving the user's mouse: accessibility actions (press, focus, set value) on macOS AX, Windows UI Automation and Linux AT-SPI, falling back to pointer input when an element has no accessible action. Capture limited to that app's windows.
+`run --app NAME` works inside one app while the user keeps the mouse and keyboard. macOS is done; Windows (UI Automation) and Linux (AT-SPI) refuse with a message until M9.
+
+On macOS the session's screen is the app's largest visible window (xcap window capture at up to 10 Hz), and its position at start is the coordinate space. Input goes to that process only, never the real cursor:
+- A left click asks accessibility for the element at the point and walks up to four parents. A text field gets focus. Anything with `AXPress` is pressed. Otherwise the click is posted to the process with `CGEventPostToPid`. Other buttons, double clicks and drags are always posted.
+- Typing and shortcuts are key events posted to the process from a private event source, so the user's own modifier keys do not leak in. Key codes follow the ANSI layout.
+- Points follow the window if it moves during the session.
+- There is no takeover detection, since the user is expected to keep working. The kill switch still applies.
+- The model is told it only has this app, because global shortcuts such as cmd+space never reach it.
+Needs Accessibility permission. Apps that ignore posted events (some games and Electron views) only work where accessibility can press.
 
 **M9: Windows and Linux**
 Verified capture, input and permissions checks on Windows 11 and a Wayland plus an X11 Linux desktop. CI builds and tests on all three.

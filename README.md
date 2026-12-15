@@ -91,6 +91,7 @@ The model needs to accept images. Tested end to end so far: `gemini-live`. The `
 While it runs:
 
 - With `--voice`, speak instead of typing (Gemini Live). The model answers out loud. Use headphones or `--mute` if it keeps hearing itself.
+- With `--app Safari`, freedive sees and controls only that app and never moves your mouse, so you can keep working in other apps (macOS).
 - With `--replay`, a request that finished once is replayed next time without the model, step by step, as long as the screen matches what it looked like before. The first mismatch hands over to the model. Traces are kept in `~/.freedive/traces` and contain what was typed.
 - Press Escape twice anywhere to stop the agent. Held mouse buttons are released and nothing else runs.
 - Move the mouse and the agent pauses. Type to continue.

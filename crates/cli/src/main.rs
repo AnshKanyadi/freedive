@@ -1,5 +1,6 @@
 #![cfg_attr(not(feature = "native"), allow(dead_code))]
 
+mod background;
 mod evals;
 mod gemini;
 #[cfg(feature = "native")]
@@ -144,6 +145,10 @@ struct RunArgs {
     /// Write every frame sent to the model into this folder, for debugging.
     #[arg(long, value_name = "DIR")]
     save_frames: Option<std::path::PathBuf>,
+    /// Background mode: see and control only this app (by name), without
+    /// moving your mouse, so you can keep working. macOS only for now.
+    #[arg(long, value_name = "APP")]
+    app: Option<String>,
     /// Save requests that finish and replay them next time without the model,
     /// as long as the screen matches. Traces hold typed text and small screen thumbnails.
     #[arg(long)]
@@ -261,6 +266,9 @@ fn model_link(
 async fn run(a: RunArgs) -> Result<()> {
     use native::{NativeInput, NativeScreen, ScreenOptions};
 
+    if a.app.is_some() && !cfg!(target_os = "macos") {
+        bail!("background mode (--app) is macOS only for now");
+    }
     let voice_on = a.voice || a.voice_file.is_some();
     if voice_on
         && providers::parse_spec(&a.model, a.base_url.as_deref())?.kind
@@ -277,6 +285,10 @@ async fn run(a: RunArgs) -> Result<()> {
     connect_model(&a, up_rx, down_tx).await?;
 
     let mut engine_cfg = a.tuning.engine();
+    if a.app.is_some() {
+        // Window capture is a one shot grab, not a stream, so poll it gently.
+        engine_cfg.capture_hz = engine_cfg.capture_hz.min(10);
+    }
     if a.replay {
         let dir = a.traces.clone().unwrap_or_else(default_traces_dir);
         eprintln!("replay on, traces in {}", dir.display());
@@ -378,16 +390,34 @@ async fn run(a: RunArgs) -> Result<()> {
         eprintln!("press Escape twice anywhere to stop the agent.\n");
     }
 
-    let stats = engine::run(
-        engine_cfg,
-        move || NativeScreen::open(screen_opts),
-        NativeInput::open,
-        link,
-        user_rx,
-        ev_tx,
-        metrics.clone(),
-    )
-    .await
+    let stats = match a.app.clone() {
+        #[cfg(all(target_os = "macos", feature = "native"))]
+        Some(app) => {
+            let app2 = app.clone();
+            engine::run(
+                engine_cfg,
+                move || background::WindowScreen::open(&app),
+                move || background::BackgroundInput::open(&app2),
+                link,
+                user_rx,
+                ev_tx,
+                metrics.clone(),
+            )
+            .await
+        }
+        _ => {
+            engine::run(
+                engine_cfg,
+                move || NativeScreen::open(screen_opts),
+                NativeInput::open,
+                link,
+                user_rx,
+                ev_tx,
+                metrics.clone(),
+            )
+            .await
+        }
+    }
     .map_err(anyhow::Error::msg)?;
 
     audio_stop.store(true, std::sync::atomic::Ordering::Release);
@@ -433,7 +463,10 @@ async fn connect_model(
 
     let spec = providers::parse_spec(&a.model, a.base_url.as_deref())?;
     let key = spec.api_key()?;
-    let prompt = tools::SYSTEM_PROMPT.to_string();
+    let mut prompt = tools::SYSTEM_PROMPT.to_string();
+    if let Some(app) = &a.app {
+        prompt.push_str(&background::prompt_note(app));
+    }
     let key_or_fail = || {
         key.clone()
             .ok_or_else(|| anyhow::anyhow!("missing API key"))
