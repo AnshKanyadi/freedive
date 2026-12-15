@@ -1,0 +1,11 @@
+# Needs reading the page and clicking a link, not just typing a URL.
+request = "On the Wikipedia article about Rust (programming language), click the link to the article about Mozilla"
+timeout = 120
+
+[setup]
+app = "Safari"
+url = "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+
+[check]
+front_app = "Safari"
+url_contains = "wiki/Mozilla"

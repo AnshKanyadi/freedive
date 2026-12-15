@@ -1,5 +1,6 @@
 #![cfg_attr(not(feature = "native"), allow(dead_code))]
 
+mod evals;
 mod gemini;
 #[cfg(feature = "native")]
 mod native;
@@ -128,12 +129,31 @@ struct RunArgs {
     /// Write every frame sent to the model into this folder, for debugging.
     #[arg(long, value_name = "DIR")]
     save_frames: Option<std::path::PathBuf>,
+    /// Write how the session ended and its timings to this file as JSON.
+    #[arg(long, value_name = "FILE")]
+    report: Option<std::path::PathBuf>,
     #[command(flatten)]
     tuning: Tuning,
 }
 
 #[derive(Args)]
 struct BenchArgs {
+    /// Run the real tasks in this folder (see tasks/) instead of the synthetic
+    /// engine benchmark. Each task drives the real desktop.
+    #[arg(long, value_name = "DIR")]
+    tasks: Option<std::path::PathBuf>,
+    /// Model for --tasks, as for run.
+    #[arg(long, env = "FREEDIVE_MODEL", default_value = "gemini-live")]
+    model: String,
+    /// Attempts per task.
+    #[arg(long, default_value_t = 1)]
+    runs: usize,
+    /// Only tasks whose name contains this.
+    #[arg(long)]
+    only: Option<String>,
+    /// Append one JSON line per attempt to this file.
+    #[arg(long, value_name = "FILE")]
+    out: Option<std::path::PathBuf>,
     #[arg(long, default_value_t = 2560)]
     width: u32,
     #[arg(long, default_value_t = 1440)]
@@ -243,6 +263,8 @@ async fn run(a: RunArgs) -> Result<()> {
     let pending: Arc<Mutex<Option<oneshot::Sender<bool>>>> = Arc::new(Mutex::new(None));
     let scripted = a.task.is_some() || a.voice_file.is_some();
 
+    let outcome = Arc::new(parking_lot::Mutex::new(Outcome::default()));
+    let started = std::time::Instant::now();
     let audio_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let speaker = Arc::new(voice::Speaker::default());
     let speech: Option<SpeechOut> = if voice_on && !a.mute {
@@ -274,6 +296,7 @@ async fn run(a: RunArgs) -> Result<()> {
             stop_on_done: scripted,
             on_ready,
             speech,
+            outcome: outcome.clone(),
         },
     ));
     // With --task, stdin may be closed or not a terminal, so its end must not stop the session.
@@ -285,9 +308,11 @@ async fn run(a: RunArgs) -> Result<()> {
     ));
     if let Some(secs) = a.timeout {
         let user_tx = user_tx.clone();
+        let outcome = outcome.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(secs)).await;
             eprintln!("[timeout] {secs}s passed, stopping");
+            outcome.lock().timed_out = true;
             let _ = user_tx.send(UserInput::Stop).await;
         });
     }
@@ -326,6 +351,10 @@ async fn run(a: RunArgs) -> Result<()> {
 
     audio_stop.store(true, std::sync::atomic::Ordering::Release);
     print_summary(&stats, &metrics);
+    if let Some(path) = &a.report {
+        let r = report_json(&outcome.lock(), started.elapsed(), &stats, &metrics);
+        std::fs::write(path, r.to_string())?;
+    }
     Ok(())
 }
 
@@ -448,6 +477,46 @@ struct Session {
     stop_on_done: bool,
     on_ready: Option<Box<dyn FnOnce() + Send>>,
     speech: Option<SpeechOut>,
+    outcome: Arc<parking_lot::Mutex<Outcome>>,
+}
+
+#[derive(Debug, Default)]
+struct Outcome {
+    /// The model's summary when it called `done`.
+    done: Option<String>,
+    killed: bool,
+    timed_out: bool,
+    errors: Vec<String>,
+}
+
+fn report_json(
+    o: &Outcome,
+    elapsed: Duration,
+    stats: &Stats,
+    metrics: &Metrics,
+) -> serde_json::Value {
+    use freedive_core::metrics::Stage;
+    let stages: serde_json::Map<String, serde_json::Value> = Stage::ALL
+        .iter()
+        .filter(|s| metrics.count(**s) > 0)
+        .map(|s| {
+            let ms = |p| metrics.percentile(*s, p) as f64 / 1000.0;
+            (
+                s.name().to_string(),
+                json!({ "n": metrics.count(*s), "p50_ms": ms(50.0), "p90_ms": ms(90.0), "max_ms": ms(100.0) }),
+            )
+        })
+        .collect();
+    json!({
+        "done": o.done,
+        "killed": o.killed,
+        "timed_out": o.timed_out,
+        "errors": o.errors,
+        "elapsed_ms": elapsed.as_millis() as u64,
+        "actions": stats.actions,
+        "frames_sent": stats.frames_sent,
+        "stages": stages,
+    })
 }
 
 /// With a scripted `task`, sends it once the model is ready and stops the
@@ -496,12 +565,19 @@ async fn print_events(
             }
             EngineEvent::TaskDone(s) => {
                 eprintln!("[done] {s}");
+                session.outcome.lock().done = Some(s);
                 if scripted {
                     let _ = user.send(UserInput::Stop).await;
                 }
             }
-            EngineEvent::Error(e) => eprintln!("[error] {e}"),
-            EngineEvent::Killed => eprintln!("[stopped] double Escape"),
+            EngineEvent::Error(e) => {
+                eprintln!("[error] {e}");
+                session.outcome.lock().errors.push(e);
+            }
+            EngineEvent::Killed => {
+                eprintln!("[stopped] double Escape");
+                session.outcome.lock().killed = true;
+            }
         }
     }
 }
@@ -550,6 +626,19 @@ fn print_summary(stats: &Stats, metrics: &Metrics) {
 }
 
 async fn bench(a: BenchArgs) -> Result<()> {
+    if let Some(dir) = a.tasks.clone() {
+        // Spawns a run per task and waits on it, so keep it off the runtime.
+        return tokio::task::spawn_blocking(move || {
+            evals::run_all(evals::EvalArgs {
+                tasks: &dir,
+                model: &a.model,
+                runs: a.runs.max(1),
+                out: a.out.as_deref(),
+                only: a.only.as_deref(),
+            })
+        })
+        .await?;
+    }
     let mut cfg = a.tuning.engine();
     cfg.capture_hz = 60;
     let screen = SyntheticScreen::new(a.width, a.height, 1.0);

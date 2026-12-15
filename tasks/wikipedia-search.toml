@@ -1,0 +1,11 @@
+# Uses the site's own search box rather than the address bar.
+request = "In Safari, use the search box on the Wikipedia page to find the article about the Eiffel Tower and open it"
+timeout = 120
+
+[setup]
+app = "Safari"
+url = "https://en.wikipedia.org/wiki/Main_Page"
+
+[check]
+front_app = "Safari"
+url_contains = "wiki/Eiffel_Tower"

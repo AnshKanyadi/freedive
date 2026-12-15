@@ -88,6 +88,16 @@ While it runs:
 - Anything the model marks as sensitive (send, delete, buy) and shortcuts like `cmd+q` wait for you to type `y`.
 - `/stats` prints latency histograms. `/quit` or Ctrl+C stops.
 
+## Benchmarks
+
+```
+freedive bench --tasks tasks --model gemini-live --runs 3 --out bench/gemini-live.jsonl
+```
+
+Runs every task in `tasks/` on your real desktop (open apps and web pages only), checks the end state and prints pass rate and latency. Leave the machine alone while it runs. Double Escape stops it. The first run asks for permission to control Safari, Finder and System Events, which the checks use.
+
+`freedive bench` without `--tasks` measures engine overhead alone, with synthetic frames and a mock model.
+
 ## Layout
 
 ```

@@ -1,0 +1,5 @@
+request = "Open the Calendar app"
+timeout = 45
+
+[check]
+front_app = "Calendar"

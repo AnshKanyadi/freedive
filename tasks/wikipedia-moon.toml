@@ -1,0 +1,9 @@
+request = "In Safari, open the Wikipedia article about the Moon"
+timeout = 90
+
+[setup]
+app = "Safari"
+
+[check]
+front_app = "Safari"
+url_contains = "wikipedia.org/wiki/Moon"

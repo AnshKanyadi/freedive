@@ -1,0 +1,6 @@
+request = "Open the Downloads folder in Finder"
+timeout = 60
+
+[check]
+front_app = "Finder"
+finder_window = "Downloads"

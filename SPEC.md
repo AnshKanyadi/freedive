@@ -148,7 +148,8 @@ freedive run [--model PROVIDER:MODEL] [--mask APP]... [--monitor N] [--max-edge 
              [--voice] [--mute]                       # talk instead of typing, live models only
              [--voice-file speech.wav]                # play a WAV in as speech, for tests
 freedive bench [--frames 600] [--width 2560 --height 1440]
-freedive bench --tasks tasks/ --model PROVIDER:MODEL  # real tasks, success and latency (M5)
+freedive bench --tasks tasks/ --model PROVIDER:MODEL [--runs N] [--only NAME] [--out results.jsonl]
+                                         # real tasks on this desktop, pass rate and latency
 freedive capture-test [--seconds 5]      # capture, diff and encode timings on this machine
 freedive doctor                          # permissions and environment check
 ```
@@ -203,7 +204,7 @@ Global double Escape stops the session from any app: clears the action queue, re
 Mic input (cpal, 16 kHz PCM16, 20 ms chunks) streamed to live adapters, model audio played back. An energy detector (`core/src/audio.rs`) sends only speech, with 200 ms of pre-roll, and marks its end after 700 ms of quiet. The mic is gated while the speaker plays, so the model does not hear itself without echo cancellation. When speech starts the engine forces a fresh frame, and the Gemini adapter sends that frame as video once, because a spoken request has no message to attach it to and lasts long enough for the image to be taken in first. `--voice-file` feeds a WAV through the same path in real time. Step mode adapters get voice later through a speech to text pass.
 
 **M5: measured**
-`tasks/*.toml`: harmless scripted tasks with a start state and a check (URL, window title, file). `freedive bench --tasks` runs them per model and reports success rate, time per task, command to first action and per stage latency. Results and the harness are published in the README.
+`tasks/*.toml`: harmless tasks, each a request, a timeout, an optional start state (`[setup] app` and `url`, opened with `open -a`) and a `[check]` on the end state (`front_app`, `url_contains` for Safari and Chrome, `finder_window`). `freedive bench --tasks` runs every attempt as a fresh `freedive run --task --report` process, so each gets a clean session and the kill switch, then checks the desktop with AppleScript. A pass needs both the model calling `done` and the check holding. It prints pass rate, median time, actions, command to first action and think time per task, and appends one JSON line per attempt to `--out`. Double Escape during an attempt stops the whole benchmark. Published numbers go in the README with the commit, model and machine they came from. Checks are macOS only for now (M8).
 
 **M6: menu bar**
 Tray app (cross platform tray crate) with start, stop, push to talk, the current step and confirmation prompts. Same engine and config as the CLI.

@@ -1,0 +1,6 @@
+request = "Open Safari and go to example.com"
+timeout = 60
+
+[check]
+front_app = "Safari"
+url_contains = "example.com"
