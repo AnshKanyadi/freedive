@@ -1,0 +1,12 @@
+name: Feature request
+description: An idea for freedive
+body:
+  - type: textarea
+    attributes:
+      label: What would you like to do
+      description: The task or workflow, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How you would like it to work

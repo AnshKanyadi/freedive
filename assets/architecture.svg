@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="540" viewBox="0 0 1280 540" role="img" aria-labelledby="t d">
+  <title id="t">How freedive works</title>
+  <desc id="d">Frames flow from capture through a tile differ, a pacer and an encoder to the model. Tool calls flow back through the engine and executor to the mouse and keyboard, and the screen changes close the loop.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b7fb0"/>
+    </marker>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dd3fc"/>
+      <stop offset="1" stop-color="#2b7ce0"/>
+    </linearGradient>
+  </defs>
+  <style>
+    .t { font: 700 19px -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif; fill: #eaf1fc; }
+    .s { font: 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif; fill: #8ea6c7; }
+    .k { font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; fill: #7dd3fc; letter-spacing: 1px; }
+    .l { font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif; fill: #6f8bb3; }
+    .box { fill: #101b30; stroke: #233a5e; stroke-width: 1.5; }
+    .chip { fill: #0d1729; stroke: #1d3050; stroke-width: 1.2; }
+    .ar { stroke: #5b7fb0; stroke-width: 2; fill: none; }
+  </style>
+  <rect width="1280" height="540" rx="22" fill="#0a1120"/>
+
+  <text x="40" y="52" class="k">SEE</text>
+  <text x="40" y="262" class="k">ACT</text>
+
+  <!-- perception row -->
+  <rect x="40" y="70" width="220" height="112" rx="14" class="box"/>
+  <text x="62" y="110" class="t">Capture</text>
+  <text x="62" y="138" class="s">ScreenCaptureKit and DXGI</text>
+  <text x="62" y="158" class="s">streams, X11 on Linux</text>
+
+  <rect x="290" y="70" width="220" height="112" rx="14" class="box"/>
+  <text x="312" y="110" class="t">Tile differ</text>
+  <text x="312" y="138" class="s">32 px tiles, stops at the</text>
+  <text x="312" y="158" class="s">first changed row</text>
+
+  <rect x="540" y="70" width="220" height="112" rx="14" class="box"/>
+  <text x="562" y="110" class="t">Pacer</text>
+  <text x="562" y="138" class="s">Waits for the screen to</text>
+  <text x="562" y="158" class="s">settle, newest frame only</text>
+
+  <rect x="790" y="70" width="220" height="112" rx="14" class="box"/>
+  <text x="812" y="110" class="t">Encoder</text>
+  <text x="812" y="138" class="s">1280 px JPEG, private</text>
+  <text x="812" y="158" class="s">windows blacked out</text>
+
+  <!-- model -->
+  <rect x="1046" y="70" width="194" height="322" rx="16" fill="#0f2140" stroke="url(#ink)" stroke-width="2"/>
+  <text x="1068" y="110" class="t">Model</text>
+  <text x="1068" y="142" class="s">Gemini Live</text>
+  <text x="1068" y="166" class="s">OpenAI Realtime</text>
+  <text x="1068" y="190" class="s">Gemini, OpenAI</text>
+  <text x="1068" y="214" class="s">Anthropic</text>
+  <text x="1068" y="238" class="s">Ollama, LM Studio,</text>
+  <text x="1068" y="262" class="s">vLLM, any OpenAI</text>
+  <text x="1068" y="286" class="s">compatible server</text>
+  <text x="1068" y="324" class="l">streaming or</text>
+  <text x="1068" y="344" class="l">one step at a time</text>
+
+  <!-- action row -->
+  <rect x="790" y="280" width="220" height="112" rx="14" class="box"/>
+  <text x="812" y="320" class="t">Engine</text>
+  <text x="812" y="348" class="s">Risky actions need a yes,</text>
+  <text x="812" y="368" class="s">dead clicks are refused</text>
+
+  <rect x="540" y="280" width="220" height="112" rx="14" class="box"/>
+  <text x="562" y="320" class="t">Executor</text>
+  <text x="562" y="348" class="s">Input on its own thread,</text>
+  <text x="562" y="368" class="s">under 2 ms per action</text>
+
+  <rect x="290" y="280" width="220" height="112" rx="14" class="box"/>
+  <text x="312" y="320" class="t">Input</text>
+  <text x="312" y="348" class="s">Mouse and keyboard, or one</text>
+  <text x="312" y="368" class="s">app through accessibility</text>
+
+  <rect x="40" y="280" width="220" height="112" rx="14" class="box"/>
+  <text x="62" y="320" class="t">Your desktop</text>
+  <text x="62" y="348" class="s">Apps react, the screen</text>
+  <text x="62" y="368" class="s">changes, the loop closes</text>
+
+  <!-- arrows -->
+  <path d="M260 126H288" class="ar" marker-end="url(#a)"/>
+  <path d="M510 126H538" class="ar" marker-end="url(#a)"/>
+  <path d="M760 126H788" class="ar" marker-end="url(#a)"/>
+  <path d="M1010 126H1044" class="ar" marker-end="url(#a)"/>
+  <path d="M1046 336H1012" class="ar" marker-end="url(#a)"/>
+  <path d="M790 336H762" class="ar" marker-end="url(#a)"/>
+  <path d="M540 336H512" class="ar" marker-end="url(#a)"/>
+  <path d="M290 336H262" class="ar" marker-end="url(#a)"/>
+  <path d="M150 280V184" class="ar" marker-end="url(#a)"/>
+  <text x="166" y="226" class="l">after every action a fresh frame goes out first</text>
+
+  <!-- side features -->
+  <rect x="40" y="428" width="380" height="76" rx="12" class="chip"/>
+  <text x="60" y="460" class="t" style="font-size:16px">Voice</text>
+  <text x="60" y="484" class="s">Speech detector, then the model hears you</text>
+
+  <rect x="450" y="428" width="380" height="76" rx="12" class="chip"/>
+  <text x="470" y="460" class="t" style="font-size:16px">Replay</text>
+  <text x="470" y="484" class="s">Finished requests rerun without the model</text>
+
+  <rect x="860" y="428" width="380" height="76" rx="12" class="chip"/>
+  <text x="880" y="460" class="t" style="font-size:16px">Kill switch</text>
+  <text x="880" y="484" class="s">Escape twice stops everything, anywhere</text>
+</svg>

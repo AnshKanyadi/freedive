@@ -1,0 +1,29 @@
+name: Bug report
+description: Something did not work as expected
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: The command you ran, what you asked for and what freedive did instead.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Output
+      description: Terminal output, and `--report report.json` if you can. Remove anything private.
+      render: text
+  - type: input
+    attributes:
+      label: Model
+      placeholder: gemini-live
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: OS and display
+      placeholder: macOS 26.2, 1512x982 Retina
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: freedive version or commit
