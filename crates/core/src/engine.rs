@@ -1013,8 +1013,12 @@ mod tests {
         let ops = Arc::new(Mutex::new(Vec::new()));
         let (user_tx, user_rx) = mpsc::channel(4);
         let (ev_tx, _ev_rx) = mpsc::channel(64);
+        let mut cfg = fast_cfg();
+        // The synthetic caret is one of four tiles here. On a real screen it is
+        // far below the noise floor, so keep it there.
+        cfg.pacer.min_change = 0.3;
         let engine = tokio::spawn(run(
-            fast_cfg(),
+            cfg,
             || Ok(SyntheticScreen::new(64, 64, 1.0)),
             {
                 let ops = ops.clone();
