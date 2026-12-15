@@ -99,6 +99,85 @@ pub fn powershell_quote(s: &str) -> String {
 #[cfg(feature = "tray")]
 pub use ui::{run, TrayArgs};
 
+#[cfg(any(feature = "tray", test))]
+const ICON_PX: u32 = 32;
+
+#[cfg(any(feature = "tray", test))]
+/// The logo: a pointer cut by a waterline, in the 120 unit box of assets/logo.svg.
+const POINTER: [(f32, f32); 7] = [
+    (30.0, 8.0),
+    (30.0, 100.0),
+    (52.0, 80.0),
+    (67.0, 112.0),
+    (83.0, 105.0),
+    (69.0, 74.0),
+    (98.0, 74.0),
+];
+#[cfg(any(feature = "tray", test))]
+/// Half the logo's stroke width, which is what rounds its corners.
+const ROUND: f32 = 4.0;
+#[cfg(any(feature = "tray", test))]
+const WATER: std::ops::Range<f32> = 56.0..66.0;
+
+#[cfg(any(feature = "tray", test))]
+fn in_pointer(x: f32, y: f32) -> bool {
+    let n = POINTER.len();
+    let mut inside = false;
+    let mut near = false;
+    for i in 0..n {
+        let (ax, ay) = POINTER[i];
+        let (bx, by) = POINTER[(i + 1) % n];
+        if (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay) {
+            inside = !inside;
+        }
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        let (px, py) = (ax + t * dx - x, ay + t * dy - y);
+        near |= px * px + py * py <= ROUND * ROUND;
+    }
+    inside || near
+}
+
+#[cfg(any(feature = "tray", test))]
+/// On macOS it is a template, drawn from alpha only and tinted by the system.
+/// Elsewhere the colours have to show on light and dark bars.
+fn icon_rgba() -> Vec<u8> {
+    let (above, below): ([u8; 3], [u8; 3]) = if cfg!(target_os = "macos") {
+        ([0, 0, 0], [0, 0, 0])
+    } else {
+        ([29, 99, 237], [76, 141, 255])
+    };
+    const N: u32 = ICON_PX;
+    const SS: u32 = 4;
+    // The pointer spans y 4..116 and is centred on x 64, y 60.
+    let scale = 112.0 / (N as f32 - 2.0);
+    let mut rgba = vec![0u8; (N * N * 4) as usize];
+    for py in 0..N {
+        for px in 0..N {
+            let mut hits = 0;
+            let mut low = false;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x =
+                        64.0 + (px as f32 + (sx as f32 + 0.5) / SS as f32 - N as f32 / 2.0) * scale;
+                    let y =
+                        60.0 + (py as f32 + (sy as f32 + 0.5) / SS as f32 - N as f32 / 2.0) * scale;
+                    if !WATER.contains(&y) && in_pointer(x, y) {
+                        hits += 1;
+                        low |= y >= WATER.end;
+                    }
+                }
+            }
+            if hits > 0 {
+                let i = ((py * N + px) * 4) as usize;
+                rgba[i..i + 3].copy_from_slice(if low { &below } else { &above });
+                rgba[i + 3] = (hits * 255 / (SS * SS)) as u8;
+            }
+        }
+    }
+    rgba
+}
+
 #[cfg(feature = "tray")]
 mod ui {
     use super::*;
@@ -145,28 +224,8 @@ mod ui {
         stdin: ChildStdin,
     }
 
-    /// A ring with a dot. On macOS it is a template, drawn from alpha only and
-    /// tinted by the system. Elsewhere the colour has to show on light and dark bars.
     fn icon() -> Icon {
-        let ink: [u8; 4] = if cfg!(target_os = "macos") {
-            [0, 0, 0, 255]
-        } else {
-            [43, 124, 224, 255]
-        };
-        const N: u32 = 32;
-        let mut rgba = vec![0u8; (N * N * 4) as usize];
-        let c = (N as f32 - 1.0) / 2.0;
-        for y in 0..N {
-            for x in 0..N {
-                let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-                let on = (11.0..=14.5).contains(&d) || d <= 5.0;
-                if on {
-                    let i = ((y * N + x) * 4) as usize;
-                    rgba[i..i + 4].copy_from_slice(&ink);
-                }
-            }
-        }
-        Icon::from_rgba(rgba, N, N).expect("valid icon")
+        Icon::from_rgba(icon_rgba(), ICON_PX, ICON_PX).expect("valid icon")
     }
 
     fn log_file() -> Option<std::fs::File> {
@@ -538,5 +597,16 @@ mod tests {
             r#""say \"hi\" \\ bye""#
         );
         assert_eq!(powershell_quote("it's"), "'it''s'");
+    }
+
+    #[test]
+    fn menu_bar_icon_is_the_pointer_cut_by_the_waterline() {
+        let px = icon_rgba();
+        let alpha = |x: u32, y: u32| px[((y * ICON_PX + x) * 4 + 3) as usize];
+        let row = |y: u32| (0..ICON_PX).map(|x| alpha(x, y) as u32).sum::<u32>();
+        // The waterline at y 56..66 lands on rows 15 and 16 with 32 px.
+        assert!(row(15) == 0 || row(16) == 0, "no gap at the waterline");
+        assert!(row(6) > 0 && row(24) > 0, "both halves are drawn");
+        assert_eq!(alpha(ICON_PX - 1, 0), 0, "the corner stays clear");
     }
 }
