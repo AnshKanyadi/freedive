@@ -100,6 +100,13 @@ struct RunArgs {
     /// Capture at full physical resolution instead of logical size.
     #[arg(long)]
     native_res: bool,
+    /// Send this request once the session is ready instead of waiting for the terminal.
+    /// The session ends when the model calls `done`.
+    #[arg(long)]
+    task: Option<String>,
+    /// End the session after this many seconds.
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
     #[command(flatten)]
     tuning: Tuning,
 }
@@ -213,8 +220,28 @@ async fn run(a: RunArgs) -> Result<()> {
     let (ev_tx, ev_rx) = mpsc::channel(64);
 
     let pending: Arc<Mutex<Option<oneshot::Sender<bool>>>> = Arc::new(Mutex::new(None));
-    tokio::spawn(print_events(ev_rx, pending.clone()));
-    tokio::spawn(read_terminal(user_tx.clone(), pending, metrics.clone()));
+    let scripted = a.task.is_some();
+    tokio::spawn(print_events(
+        ev_rx,
+        pending.clone(),
+        user_tx.clone(),
+        a.task.clone(),
+    ));
+    // With --task, stdin may be closed or not a terminal, so its end must not stop the session.
+    tokio::spawn(read_terminal(
+        user_tx.clone(),
+        pending,
+        metrics.clone(),
+        !scripted,
+    ));
+    if let Some(secs) = a.timeout {
+        let user_tx = user_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            eprintln!("[timeout] {secs}s passed, stopping");
+            let _ = user_tx.send(UserInput::Stop).await;
+        });
+    }
     {
         let user_tx = user_tx.clone();
         tokio::spawn(async move {
@@ -227,7 +254,9 @@ async fn run(a: RunArgs) -> Result<()> {
     if !a.masks.is_empty() {
         eprintln!("masking: {}", a.masks.join(", "));
     }
-    eprintln!("type a request and press enter. /stats for timings, /quit to stop.\n");
+    if !scripted {
+        eprintln!("type a request and press enter. /stats for timings, /quit to stop.\n");
+    }
 
     let stats = engine::run(
         a.tuning.engine(),
@@ -250,13 +279,24 @@ async fn run(_: RunArgs) -> Result<()> {
     bail!("built without the `native` feature, so there is no screen or input backend")
 }
 
+/// With a scripted `task`, sends it once the model is ready and stops the
+/// session when the model calls `done`.
 async fn print_events(
     mut rx: mpsc::Receiver<EngineEvent>,
     pending: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
+    user: mpsc::Sender<UserInput>,
+    mut task: Option<String>,
 ) {
+    let scripted = task.is_some();
     while let Some(ev) = rx.recv().await {
         match ev {
-            EngineEvent::Ready => eprintln!("[ready]"),
+            EngineEvent::Ready => {
+                eprintln!("[ready]");
+                if let Some(t) = task.take() {
+                    eprintln!("> {t}");
+                    let _ = user.send(UserInput::Text(t)).await;
+                }
+            }
             EngineEvent::Transcript(t) => println!("model: {t}"),
             EngineEvent::Acted { action, took } => {
                 eprintln!("  -> {action} ({:.1} ms)", took.as_secs_f64() * 1000.0)
@@ -269,7 +309,12 @@ async fn print_events(
             EngineEvent::UserTookOver => {
                 eprintln!("  || you moved the mouse, agent paused. type to continue.")
             }
-            EngineEvent::TaskDone(s) => eprintln!("[done] {s}"),
+            EngineEvent::TaskDone(s) => {
+                eprintln!("[done] {s}");
+                if scripted {
+                    let _ = user.send(UserInput::Stop).await;
+                }
+            }
             EngineEvent::Error(e) => eprintln!("[error] {e}"),
         }
     }
@@ -279,6 +324,7 @@ async fn read_terminal(
     tx: mpsc::Sender<UserInput>,
     pending: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
     metrics: Arc<Metrics>,
+    stop_at_eof: bool,
 ) {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -302,7 +348,9 @@ async fn read_terminal(
             }
         }
     }
-    let _ = tx.send(UserInput::Stop).await;
+    if stop_at_eof {
+        let _ = tx.send(UserInput::Stop).await;
+    }
 }
 
 fn print_summary(stats: &Stats, metrics: &Metrics) {
