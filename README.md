@@ -43,14 +43,28 @@ press Escape twice anywhere to stop the agent.
 - **You stay in charge.** Escape twice stops everything. Touching the mouse pauses the agent. Sensitive actions wait for your yes.
 - **Measured.** `freedive bench` runs real tasks on your desktop, checks the end state with the OS, and reports pass rate and latency.
 
-## Quick start
+## Install
+
+**macOS (Apple Silicon and Intel).** Download the latest `freedive-*-macos-universal.tar.gz` from [Releases](https://github.com/AnshKanyadi/freedive/releases), then:
 
 ```
-git clone https://github.com/AnshKanyadi/freedive
-cd freedive
-cargo build --release
-./target/release/freedive doctor
+tar -xzf freedive-*-macos-universal.tar.gz
+sudo mv freedive-*-macos-universal/freedive /usr/local/bin/
+freedive doctor
 ```
+
+The binary is signed with a Developer ID. If macOS still says it cannot verify the developer (for example on a release that has not finished notarization), clear the download flag once with `xattr -d com.apple.quarantine /usr/local/bin/freedive`.
+
+**From source (any platform).** Needs a stable [Rust](https://rustup.rs) toolchain.
+
+```
+cargo install --locked --git https://github.com/AnshKanyadi/freedive freedive
+freedive doctor
+```
+
+On Linux, install the packages listed in [ci.yml](.github/workflows/ci.yml) first.
+
+## Quick start
 
 On macOS, give your terminal Screen Recording and Accessibility permission (System Settings > Privacy & Security). `doctor` checks capture, input and API keys and tells you what is missing.
 
