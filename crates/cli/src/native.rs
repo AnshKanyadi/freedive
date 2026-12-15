@@ -16,6 +16,8 @@ pub struct ScreenOptions {
     /// Index into the monitor list. None picks the primary monitor.
     pub monitor: Option<usize>,
     /// Ask the OS for frames at logical size (macOS downscales in the compositor).
+    /// Linux screenshots come at full size and the encoder scales them instead.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub logical: bool,
     pub fps: u32,
     /// App names whose windows get blacked out.
