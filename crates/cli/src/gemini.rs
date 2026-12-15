@@ -5,9 +5,9 @@
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use freefall_core::encode::Encoded;
-use freefall_core::protocol::{Downlink, Uplink};
-use freefall_core::tools;
+use freedive_core::encode::Encoded;
+use freedive_core::protocol::{Downlink, Uplink};
+use freedive_core::tools;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::Arc;

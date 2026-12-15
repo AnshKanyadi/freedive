@@ -1,10 +1,10 @@
 //! Real screen capture (xcap) and input (enigo).
 
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
-use freefall_core::action::{Key as FKey, Modifier, MouseButton, NamedKey};
-use freefall_core::engine::{Captured, ScreenSource};
-use freefall_core::frame::{MonitorInfo, Rect};
-use freefall_core::input::{InputOp, InputSink};
+use freedive_core::action::{Key as FKey, Modifier, MouseButton, NamedKey};
+use freedive_core::engine::{Captured, ScreenSource};
+use freedive_core::frame::{MonitorInfo, Rect};
+use freedive_core::input::{InputOp, InputSink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Arc;

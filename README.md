@@ -1,11 +1,11 @@
-# freefall
+# freedive
 
-Real-time computer use for any model. freefall watches your screen, sends the model the right frame at the right moment, and turns its tool calls into mouse and keyboard input with a few milliseconds of overhead.
+Real-time computer use for any model. freedive watches your screen, sends the model the right frame at the right moment, and turns its tool calls into mouse and keyboard input with a few milliseconds of overhead.
 
 Think OpenAI's Skydive, but open source, model agnostic, and with your sensitive windows blacked out before anything leaves your machine.
 
 ```
-$ freefall run --mask 1Password --mask Messages
+$ freedive run --mask 1Password --mask Messages
 connecting to gemini-3.1-flash-live-preview ...
 [ready]
 > open a new safari tab and search for the weather in amherst
@@ -28,7 +28,7 @@ Most computer-use agents run a loop: screenshot, upload, wait, click, repeat. St
 
 ## Engine overhead
 
-`freefall bench` drives the full pipeline with a synthetic screen and a scripted model, so the numbers are pure engine cost.
+`freedive bench` drives the full pipeline with a synthetic screen and a scripted model, so the numbers are pure engine cost.
 
 2560x1440 source, 2 core cloud VM:
 
@@ -44,10 +44,10 @@ Run it on your machine: `cargo run --release -- bench`
 ## Install
 
 ```
-git clone https://github.com/AnshKanyadi/freefall
-cd freefall
+git clone https://github.com/AnshKanyadi/freedive
+cd freedive
 cargo build --release
-./target/release/freefall doctor
+./target/release/freedive doctor
 ```
 
 macOS needs Screen Recording and Accessibility permission for your terminal (System Settings > Privacy & Security). `doctor` tells you what is missing.
@@ -56,11 +56,11 @@ macOS needs Screen Recording and Accessibility permission for your terminal (Sys
 
 ```
 export GEMINI_API_KEY=...
-freefall run                         # type requests in the terminal
-freefall run --mask "1Password"      # black out an app's windows
-freefall run --monitor 1             # pick a monitor (see doctor)
-freefall capture-test                # how fast can this machine capture and encode
-freefall bench                       # engine overhead with a fake model
+freedive run                         # type requests in the terminal
+freedive run --mask "1Password"      # black out an app's windows
+freedive run --monitor 1             # pick a monitor (see doctor)
+freedive capture-test                # how fast can this machine capture and encode
+freedive bench                       # engine overhead with a fake model
 ```
 
 While it runs:

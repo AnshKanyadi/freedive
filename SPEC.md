@@ -1,6 +1,6 @@
-# freefall spec
+# freedive spec
 
-freefall is an open source engine for real-time computer use. It watches the screen, listens to the user, talks to a model over a streaming connection, and performs the model's actions with low latency. Any model that speaks a supported streaming protocol can drive it.
+freedive is an open source engine for real-time computer use. It watches the screen, listens to the user, talks to a model over a streaming connection, and performs the model's actions with low latency. Any model that speaks a supported streaming protocol can drive it.
 
 This document is the source of truth for what we are building and in what order.
 
@@ -138,19 +138,19 @@ Histograms (p50, p90, p99) per stage: capture, diff, encode, model think, execut
 
 - **command to first action:** user finishes the request (Enter, or end of speech) to the first input event.
 
-`freefall bench` runs the full pipeline against synthetic frames and the mock model to measure engine overhead alone. `freefall bench --model gemini --task tasks/*.toml` runs scripted real tasks and prints the same table.
+`freedive bench` runs the full pipeline against synthetic frames and the mock model to measure engine overhead alone. `freedive bench --model gemini --task tasks/*.toml` runs scripted real tasks and prints the same table.
 
 ## 5. CLI
 
 ```
-freefall run [--model gemini] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
+freedive run [--model gemini] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
              [--task "request"] [--timeout SECONDS]   # scripted: send one request, end on done or timeout
-freefall bench [--frames 600] [--width 2560 --height 1440]
-freefall capture-test [--seconds 5]      # capture, diff and encode timings on this machine
-freefall doctor                          # permissions and environment check
+freedive bench [--frames 600] [--width 2560 --height 1440]
+freedive capture-test [--seconds 5]      # capture, diff and encode timings on this machine
+freedive doctor                          # permissions and environment check
 ```
 
-Env: `GEMINI_API_KEY`, `FREEFALL_MODEL` (default `gemini-3.1-flash-live-preview`).
+Env: `GEMINI_API_KEY`, `FREEDIVE_MODEL` (default `gemini-3.1-flash-live-preview`).
 
 ## 6. Code layout
 
@@ -176,7 +176,7 @@ crates/cli      binary: native capture (xcap), input (enigo), gemini adapter, CL
 Core pipeline, native capture and input, Gemini Live adapter, text prompts from the terminal, confirmation prompts, user override, `bench`, `capture-test`, `doctor`.
 
 **M2: it talks**
-Mic input (cpal, 16 kHz PCM), model audio playback, global double Escape kill switch, MCP server mode so Claude Code, Codex and others can call `freefall` as a tool.
+Mic input (cpal, 16 kHz PCM), model audio playback, global double Escape kill switch, MCP server mode so Claude Code, Codex and others can call `freedive` as a tool.
 
 **M3: it flies**
 ScreenCaptureKit backend on macOS (push based, dirty rects from the OS, no polling), OpenAI Realtime and local adapters, crop and zoom tool so the model can ask for a high resolution region.

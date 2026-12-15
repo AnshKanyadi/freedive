@@ -6,13 +6,13 @@ mod native;
 
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand};
-use freefall_core::encode::EncodeConfig;
-use freefall_core::engine::{self, EngineConfig, EngineEvent, ModelLink, Stats, UserInput};
-use freefall_core::input::RecordingSink;
-use freefall_core::metrics::Metrics;
-use freefall_core::mock::{self, MockConfig};
-use freefall_core::pacer::PacerConfig;
-use freefall_core::synth::SyntheticScreen;
+use freedive_core::encode::EncodeConfig;
+use freedive_core::engine::{self, EngineConfig, EngineEvent, ModelLink, Stats, UserInput};
+use freedive_core::input::RecordingSink;
+use freedive_core::metrics::Metrics;
+use freedive_core::mock::{self, MockConfig};
+use freedive_core::pacer::PacerConfig;
+use freedive_core::synth::SyntheticScreen;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 
 #[derive(Parser)]
 #[command(
-    name = "freefall",
+    name = "freedive",
     version,
     about = "Real-time computer use for any model"
 )]
@@ -88,7 +88,7 @@ struct RunArgs {
     /// Model name passed to the backend.
     #[arg(
         long,
-        env = "FREEFALL_MODEL",
+        env = "FREEDIVE_MODEL",
         default_value = "gemini-3.1-flash-live-preview"
     )]
     model_name: String,
@@ -98,7 +98,7 @@ struct RunArgs {
     /// Black out windows of this app before anything is sent. Repeatable.
     #[arg(long = "mask", value_name = "APP")]
     masks: Vec<String>,
-    /// Monitor index from `freefall doctor`. Defaults to the primary monitor.
+    /// Monitor index from `freedive doctor`. Defaults to the primary monitor.
     #[arg(long)]
     monitor: Option<usize>,
     /// Capture at full physical resolution instead of logical size.
@@ -173,8 +173,8 @@ fn model_link(
     capacity: usize,
 ) -> (
     ModelLink,
-    mpsc::Receiver<freefall_core::protocol::Uplink>,
-    mpsc::Sender<freefall_core::protocol::Downlink>,
+    mpsc::Receiver<freedive_core::protocol::Uplink>,
+    mpsc::Sender<freedive_core::protocol::Downlink>,
 ) {
     let (up_tx, up_rx) = mpsc::channel(capacity);
     let (down_tx, down_rx) = mpsc::channel(capacity);
@@ -191,7 +191,7 @@ fn model_link(
 #[cfg(feature = "native")]
 async fn run(a: RunArgs) -> Result<()> {
     use anyhow::Context;
-    use freefall_core::tools;
+    use freedive_core::tools;
     use native::{NativeInput, NativeScreen, ScreenOptions};
 
     let (link, up_rx, down_tx) = model_link(64);
@@ -298,9 +298,9 @@ async fn run(a: RunArgs) -> Result<()> {
 /// Sits between the engine and the adapter and writes each frame to disk.
 fn save_frames(
     dir: std::path::PathBuf,
-    mut rx: mpsc::Receiver<freefall_core::protocol::Uplink>,
-) -> Result<mpsc::Receiver<freefall_core::protocol::Uplink>> {
-    use freefall_core::protocol::Uplink;
+    mut rx: mpsc::Receiver<freedive_core::protocol::Uplink>,
+) -> Result<mpsc::Receiver<freedive_core::protocol::Uplink>> {
+    use freedive_core::protocol::Uplink;
     std::fs::create_dir_all(&dir)?;
     let (tx, out) = mpsc::channel(64);
     tokio::spawn(async move {
@@ -474,11 +474,11 @@ async fn bench(a: BenchArgs) -> Result<()> {
 
 #[cfg(feature = "native")]
 fn capture_test(a: CaptureArgs) -> Result<()> {
-    use freefall_core::diff::TileDiffer;
-    use freefall_core::encode::FrameEncoder;
-    use freefall_core::engine::ScreenSource;
-    use freefall_core::frame::Frame;
-    use freefall_core::metrics::Stage;
+    use freedive_core::diff::TileDiffer;
+    use freedive_core::encode::FrameEncoder;
+    use freedive_core::engine::ScreenSource;
+    use freedive_core::frame::Frame;
+    use freedive_core::metrics::Stage;
     use std::time::Instant;
 
     let mut screen = native::NativeScreen::open(native::ScreenOptions {
@@ -547,7 +547,7 @@ fn capture_test(_: CaptureArgs) -> Result<()> {
 
 #[cfg(feature = "native")]
 fn doctor() -> Result<()> {
-    use freefall_core::engine::ScreenSource;
+    use freedive_core::engine::ScreenSource;
 
     let ok = |s: &str| eprintln!("  ok    {s}");
     let bad = |s: &str| eprintln!("  FAIL  {s}");
@@ -585,7 +585,7 @@ fn doctor() -> Result<()> {
         )),
     }
     match native::NativeInput::open() {
-        Ok(mut i) => match freefall_core::input::InputSink::cursor(&mut i) {
+        Ok(mut i) => match freedive_core::input::InputSink::cursor(&mut i) {
             Some((x, y)) => ok(&format!("input control works (cursor at {x},{y})")),
             None => bad("input control: cannot read cursor"),
         },

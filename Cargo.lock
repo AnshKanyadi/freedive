@@ -694,14 +694,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall"
+name = "freedive"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
  "clap",
  "enigo",
- "freefall-core",
+ "freedive-core",
  "futures-util",
  "rustls",
  "serde_json",
@@ -711,7 +711,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "freefall-core"
+name = "freedive-core"
 version = "0.1.0"
 dependencies = [
  "base64",

@@ -1,4 +1,4 @@
-//! Core of freefall: everything that does not touch a real screen, keyboard or network.
+//! Core of freedive: everything that does not touch a real screen, keyboard or network.
 
 pub mod action;
 pub mod diff;
