@@ -147,16 +147,26 @@ struct CaptureArgs {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
     // tokio-tungstenite is built without a default TLS crypto backend, so pick one.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
-    match cli.cmd {
+    let result = match cli.cmd {
         Cmd::Run(a) => run(a).await,
         Cmd::Bench(a) => bench(a).await,
         Cmd::CaptureTest(a) => capture_test(a),
         Cmd::Doctor => doctor(),
-    }
+    };
+    // A pending terminal read cannot be cancelled and would keep the runtime
+    // from shutting down, so leave without waiting for it.
+    let code = match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            1
+        }
+    };
+    std::process::exit(code);
 }
 
 fn model_link(
