@@ -143,14 +143,29 @@ Histograms (p50, p90, p99) per stage: capture, diff, encode, model think, execut
 ## 5. CLI
 
 ```
-freedive run [--model gemini] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
+freedive run [--model PROVIDER:MODEL] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
              [--task "request"] [--timeout SECONDS]   # scripted: send one request, end on done or timeout
+             [--voice]                                # talk instead of typing (M4)
 freedive bench [--frames 600] [--width 2560 --height 1440]
+freedive bench --tasks tasks/ --model PROVIDER:MODEL  # real tasks, success and latency (M5)
 freedive capture-test [--seconds 5]      # capture, diff and encode timings on this machine
 freedive doctor                          # permissions and environment check
 ```
 
-Env: `GEMINI_API_KEY`, `FREEDIVE_MODEL` (default `gemini-3.1-flash-live-preview`).
+Models are picked with one string, `provider:model`:
+
+| Provider | Transport | Key |
+|---|---|---|
+| `gemini-live` | Gemini Live websocket, streaming (default) | `GEMINI_API_KEY` |
+| `gemini` | Gemini `generateContent`, step mode | `GEMINI_API_KEY` |
+| `openai-realtime` | OpenAI Realtime websocket, streaming | `OPENAI_API_KEY` |
+| `openai` | Chat Completions, step mode. `--base-url` points it at Ollama, vLLM, LM Studio or OpenRouter. | `OPENAI_API_KEY` (optional for local) |
+| `anthropic` | Messages API, step mode | `ANTHROPIC_API_KEY` |
+| `mock` | in process, scripted | none |
+
+Step mode means one request per step: the adapter keeps the conversation, sends the request or tool results with the latest frame attached, and turns the reply's tool calls into `Downlink::ToolCall`s. Streaming adapters keep a socket open. Both sit behind the same Uplink/Downlink interface, so the engine does not know which one it is driving.
+
+Env: `FREEDIVE_MODEL` (default `gemini-live:gemini-3.1-flash-live-preview`).
 
 ## 6. Code layout
 
@@ -172,17 +187,34 @@ crates/cli      binary: native capture (xcap), input (enigo), gemini adapter, CL
 
 ## 7. Milestones
 
-**M1: it works (this week)**
-Core pipeline, native capture and input, Gemini Live adapter, text prompts from the terminal, confirmation prompts, user override, `bench`, `capture-test`, `doctor`.
+The aim is feature parity with the best open source voice agents, then a lead on two things they lack: one fast engine that runs on macOS, Windows and Linux, and published, reproducible latency numbers.
 
-**M2: it talks**
-Mic input (cpal, 16 kHz PCM), model audio playback, global double Escape kill switch, MCP server mode so Claude Code, Codex and others can call `freedive` as a tool.
+**M1: it works (done)**
+Core pipeline, native capture and input, Gemini Live adapter, text prompts and scripted `--task` runs, confirmation prompts, user override, no-op loop guard, `bench`, `capture-test`, `doctor`.
 
-**M3: it flies**
-ScreenCaptureKit backend on macOS (push based, dirty rects from the OS, no polling), OpenAI Realtime and local adapters, crop and zoom tool so the model can ask for a high resolution region.
+**M2: kill switch**
+Global double Escape stops the session from any app: clears the action queue, releases held keys and mouse buttons, ends the run. Runs refuse to start if the hotkey cannot be registered.
 
-**M4: launch**
-Overlay for annotations and confirmations, Windows and Linux backends, published benchmark page and demo video.
+**M3: any model**
+`provider:model` selection and the adapters in section 5: Gemini step mode, OpenAI Realtime, OpenAI compatible (covers local servers), Anthropic. Each adapter has unit tests on its wire format against recorded shapes.
+
+**M4: voice**
+Mic input (cpal, 16 kHz PCM16, 20 ms chunks) streamed to live adapters, model audio played back. Push to talk in the terminal first. Step mode adapters get voice later through a speech to text pass.
+
+**M5: measured**
+`tasks/*.toml`: harmless scripted tasks with a start state and a check (URL, window title, file). `freedive bench --tasks` runs them per model and reports success rate, time per task, command to first action and per stage latency. Results and the harness are published in the README.
+
+**M6: menu bar**
+Tray app (cross platform tray crate) with start, stop, push to talk, the current step and confirmation prompts. Same engine and config as the CLI.
+
+**M7: background mode**
+Act inside one target app without moving the user's mouse: accessibility actions (press, focus, set value) on macOS AX, Windows UI Automation and Linux AT-SPI, falling back to pointer input when an element has no accessible action. Capture limited to that app's windows.
+
+**M8: Windows and Linux**
+Verified capture, input and permissions checks on Windows 11 and a Wayland plus an X11 Linux desktop. CI builds and tests on all three.
+
+**Later**
+MCP server mode, ScreenCaptureKit dirty rects, crop and zoom tool, overlay for annotations.
 
 ## 8. Performance targets (M1, Apple Silicon, 1440p)
 
