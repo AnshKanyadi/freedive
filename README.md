@@ -78,7 +78,7 @@ freedive run --model ollama:qwen2.5vl:7b                  # local, no key
 freedive run --model openai-compatible:<model> --base-url http://host:port/v1
 ```
 
-The model needs to accept images. Tested end to end so far: `gemini-live` and `gemini`. The OpenAI, Realtime, Anthropic and local adapters are unit tested against the documented request and response shapes but have not been run against the live APIs yet.
+The model needs to accept images. Tested end to end so far: `gemini-live`. The `gemini` step adapter has been checked against the live API outside freedive. The OpenAI, Realtime, Anthropic and local adapters are unit tested against the documented request and response shapes but have not been run against the live APIs yet.
 
 While it runs:
 
