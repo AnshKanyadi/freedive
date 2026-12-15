@@ -78,6 +78,10 @@ impl Default for EngineConfig {
 #[derive(Debug)]
 pub enum UserInput {
     Text(String),
+    /// 20 ms of 16 kHz mono microphone audio, only while the user speaks.
+    Audio(Vec<i16>),
+    /// The user stopped talking.
+    AudioEnd,
     Stop,
 }
 
@@ -99,6 +103,13 @@ pub enum EngineEvent {
     Error(String),
     /// The kill switch ended the session.
     Killed,
+    /// Speech from the model to play.
+    Speech {
+        pcm: Vec<i16>,
+        rate: u32,
+    },
+    /// The model was cut off, so drop any speech not yet played.
+    Interrupted,
 }
 
 pub struct ModelLink {
@@ -250,6 +261,7 @@ where
     let mut repeat = Repeat::default();
     let kill = cfg.kill.clone();
     let mut killed = false;
+    let mut speaking = false;
 
     loop {
         tokio::select! {
@@ -264,7 +276,9 @@ where
                     Downlink::Transcript(t) => { let _ = events.send(EngineEvent::Transcript(t)).await; }
                     Downlink::Error(e) => { let _ = events.send(EngineEvent::Error(e)).await; }
                     Downlink::Closed => break,
-                    Downlink::TurnDone | Downlink::Interrupted => {}
+                    Downlink::TurnDone => {}
+                    Downlink::Interrupted => { let _ = events.send(EngineEvent::Interrupted).await; }
+                    Downlink::Audio { pcm, rate } => { let _ = events.send(EngineEvent::Speech { pcm, rate }).await; }
                     Downlink::ToolCall { id, name, args } => {
                         let received = Instant::now();
                         if let Some(sent) = *shared.last_frame_sent.lock() {
@@ -296,6 +310,23 @@ where
             input = user.recv() => {
                 match input {
                     None | Some(UserInput::Stop) => break,
+                    Some(UserInput::Audio(chunk)) => {
+                        if !speaking {
+                            // The model should hear the request against the screen as it is now.
+                            speaking = true;
+                            paused_until = None;
+                            shared.pacer.lock().force_next();
+                        }
+                        // Audio must never hold up frames or actions, so a full queue drops it.
+                        let _ = up.try_send(Uplink::Audio(chunk));
+                    }
+                    Some(UserInput::AudioEnd) => {
+                        speaking = false;
+                        command_at = Some(Instant::now());
+                        if up.send(Uplink::AudioEnd).await.is_err() {
+                            break;
+                        }
+                    }
                     Some(UserInput::Text(t)) => {
                         let now = Instant::now();
                         command_at = Some(now);
@@ -1217,6 +1248,64 @@ mod tests {
         let ops = ops.lock();
         assert!(!ops.contains(&InputOp::MoveTo(50, 50)));
         assert_eq!(ops.last(), Some(&InputOp::Up(MouseButton::Left)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn speech_is_forwarded_with_a_fresh_frame() {
+        let (up_tx, mut up_rx) = mpsc::channel(64);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        let mut cfg = fast_cfg();
+        cfg.pacer.min_interval = Duration::from_millis(300);
+        let (user_tx, user_rx) = mpsc::channel(16);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        down_tx.send(Downlink::Ready).await.unwrap();
+        let engine = tokio::spawn(run(
+            cfg,
+            || Ok(SyntheticScreen::new(64, 64, 1.0)),
+            || Ok(RecordingSink::default()),
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        assert!(matches!(up_rx.recv().await, Some(Uplink::Frame(_))));
+        user_tx.send(UserInput::Audio(vec![1; 320])).await.unwrap();
+        user_tx.send(UserInput::AudioEnd).await.unwrap();
+        let mut got = Vec::new();
+        while got.len() < 3 {
+            match tokio::time::timeout(Duration::from_secs(2), up_rx.recv()).await {
+                Ok(Some(Uplink::Audio(_))) => got.push("audio"),
+                Ok(Some(Uplink::AudioEnd)) => got.push("end"),
+                Ok(Some(Uplink::Frame(_))) => got.push("frame"),
+                other => panic!("unexpected {other:?} after {got:?}"),
+            }
+        }
+        // Speaking forces a new look at the screen.
+        assert!(got.contains(&"frame"), "{got:?}");
+        assert!(got.contains(&"audio") && got.contains(&"end"));
+
+        down_tx
+            .send(Downlink::Audio {
+                pcm: vec![5; 10],
+                rate: 24_000,
+            })
+            .await
+            .unwrap();
+        down_tx.send(Downlink::Interrupted).await.unwrap();
+        let mut speech = false;
+        let mut interrupted = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_millis(500), ev_rx.recv()).await
+        {
+            speech |= matches!(ev, EngineEvent::Speech { rate: 24_000, .. });
+            interrupted |= matches!(ev, EngineEvent::Interrupted);
+        }
+        assert!(speech && interrupted);
+        user_tx.send(UserInput::Stop).await.unwrap();
+        engine.await.unwrap().unwrap();
     }
 
     #[test]

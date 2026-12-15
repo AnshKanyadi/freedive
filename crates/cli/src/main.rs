@@ -4,6 +4,8 @@ mod gemini;
 #[cfg(feature = "native")]
 mod native;
 mod providers;
+#[cfg(feature = "native")]
+mod voice;
 
 use anyhow::{bail, Result};
 use clap::{Args, Parser, Subcommand};
@@ -110,6 +112,16 @@ struct RunArgs {
     /// End the session after this many seconds.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
+    /// Talk to the model through the microphone and hear its replies (live models).
+    #[arg(long)]
+    voice: bool,
+    /// Play a 16 bit WAV file into the session as speech once it is ready, to
+    /// test voice without a microphone. The session ends when the model calls done.
+    #[arg(long, value_name = "WAV")]
+    voice_file: Option<std::path::PathBuf>,
+    /// Do not play the model's speech.
+    #[arg(long)]
+    mute: bool,
     /// Run without the double Escape kill switch (only where it is not supported).
     #[arg(long)]
     no_kill_switch: bool,
@@ -194,7 +206,15 @@ fn model_link(
 async fn run(a: RunArgs) -> Result<()> {
     use native::{NativeInput, NativeScreen, ScreenOptions};
 
-    let (link, up_rx, down_tx) = model_link(64);
+    let voice_on = a.voice || a.voice_file.is_some();
+    if voice_on
+        && providers::parse_spec(&a.model, a.base_url.as_deref())?.kind
+            != providers::Kind::GeminiLive
+    {
+        bail!("voice needs a live model (--model gemini-live). Step mode models cannot hear.");
+    }
+
+    let (link, up_rx, down_tx) = model_link(256);
     let up_rx = match &a.save_frames {
         Some(dir) => save_frames(dir.clone(), up_rx)?,
         None => up_rx,
@@ -216,16 +236,45 @@ async fn run(a: RunArgs) -> Result<()> {
         mask_apps: a.masks.clone(),
     };
     let metrics = Arc::new(Metrics::new());
-    let (user_tx, user_rx) = mpsc::channel(16);
-    let (ev_tx, ev_rx) = mpsc::channel(64);
+    // Room for a few seconds of 20 ms mic chunks if the engine falls behind.
+    let (user_tx, user_rx) = mpsc::channel(256);
+    let (ev_tx, ev_rx) = mpsc::channel(256);
 
     let pending: Arc<Mutex<Option<oneshot::Sender<bool>>>> = Arc::new(Mutex::new(None));
-    let scripted = a.task.is_some();
+    let scripted = a.task.is_some() || a.voice_file.is_some();
+
+    let audio_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let speaker = Arc::new(voice::Speaker::default());
+    let speech: Option<SpeechOut> = if voice_on && !a.mute {
+        let player = voice::Player::start(speaker.clone(), audio_stop.clone())?;
+        Some(Arc::new(move |s: Option<(&[i16], u32)>| match s {
+            Some((pcm, rate)) => player.play(pcm, rate),
+            None => player.clear(),
+        }))
+    } else {
+        None
+    };
+    if a.voice {
+        voice::start_mic(user_tx.clone(), speaker.clone(), audio_stop.clone())?;
+    }
+    let on_ready: Option<Box<dyn FnOnce() + Send>> = a.voice_file.clone().map(|path| {
+        let tx = user_tx.clone();
+        Box::new(move || {
+            if let Err(e) = voice::start_wav(&path, tx, Duration::from_millis(500)) {
+                eprintln!("[error] voice file: {e:#}");
+            }
+        }) as Box<dyn FnOnce() + Send>
+    });
     tokio::spawn(print_events(
         ev_rx,
         pending.clone(),
         user_tx.clone(),
         a.task.clone(),
+        Session {
+            stop_on_done: scripted,
+            on_ready,
+            speech,
+        },
     ));
     // With --task, stdin may be closed or not a terminal, so its end must not stop the session.
     tokio::spawn(read_terminal(
@@ -254,7 +303,9 @@ async fn run(a: RunArgs) -> Result<()> {
     if !a.masks.is_empty() {
         eprintln!("masking: {}", a.masks.join(", "));
     }
-    if !scripted {
+    if a.voice {
+        eprintln!("speak a request, or type one and press enter. /quit to stop.");
+    } else if !scripted {
         eprintln!("type a request and press enter. /stats for timings, /quit to stop.");
     }
     if !a.no_kill_switch {
@@ -273,6 +324,7 @@ async fn run(a: RunArgs) -> Result<()> {
     .await
     .map_err(anyhow::Error::msg)?;
 
+    audio_stop.store(true, std::sync::atomic::Ordering::Release);
     print_summary(&stats, &metrics);
     Ok(())
 }
@@ -388,6 +440,16 @@ async fn run(_: RunArgs) -> Result<()> {
     bail!("built without the `native` feature, so there is no screen or input backend")
 }
 
+/// Plays model speech, or with None drops what has not played yet.
+type SpeechOut = Arc<dyn Fn(Option<(&[i16], u32)>) + Send + Sync>;
+
+struct Session {
+    /// Scripted runs end when the model calls `done`.
+    stop_on_done: bool,
+    on_ready: Option<Box<dyn FnOnce() + Send>>,
+    speech: Option<SpeechOut>,
+}
+
 /// With a scripted `task`, sends it once the model is ready and stops the
 /// session when the model calls `done`.
 async fn print_events(
@@ -395,8 +457,9 @@ async fn print_events(
     pending: Arc<Mutex<Option<oneshot::Sender<bool>>>>,
     user: mpsc::Sender<UserInput>,
     mut task: Option<String>,
+    mut session: Session,
 ) {
-    let scripted = task.is_some();
+    let scripted = session.stop_on_done;
     while let Some(ev) = rx.recv().await {
         match ev {
             EngineEvent::Ready => {
@@ -404,6 +467,19 @@ async fn print_events(
                 if let Some(t) = task.take() {
                     eprintln!("> {t}");
                     let _ = user.send(UserInput::Text(t)).await;
+                }
+                if let Some(f) = session.on_ready.take() {
+                    f();
+                }
+            }
+            EngineEvent::Speech { pcm, rate } => {
+                if let Some(s) = &session.speech {
+                    s(Some((&pcm, rate)));
+                }
+            }
+            EngineEvent::Interrupted => {
+                if let Some(s) = &session.speech {
+                    s(None);
                 }
             }
             EngineEvent::Transcript(t) => println!("model: {t}"),

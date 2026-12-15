@@ -106,7 +106,7 @@ pub fn spawn<M: StepModel>(
                     continue;
                 }
                 // Voice goes to streaming adapters. Step mode has no ears yet.
-                Uplink::Audio(_) => continue,
+                Uplink::Audio(_) | Uplink::AudioEnd => continue,
                 Uplink::Text(text) => {
                     // A new request abandons calls the model is still waiting
                     // on, and every API rejects a call left without a result.

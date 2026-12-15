@@ -82,6 +82,7 @@ The model needs to accept images. Tested end to end so far: `gemini-live`. The `
 
 While it runs:
 
+- With `--voice`, speak instead of typing (Gemini Live). The model answers out loud. Use headphones or `--mute` if it keeps hearing itself.
 - Press Escape twice anywhere to stop the agent. Held mouse buttons are released and nothing else runs.
 - Move the mouse and the agent pauses. Type to continue.
 - Anything the model marks as sensitive (send, delete, buy) and shortcuts like `cmd+q` wait for you to type `y`.
@@ -91,10 +92,10 @@ While it runs:
 
 ```
 crates/core   diffing, pacing, encoding, actions, engine. No platform code, fully tested.
-crates/cli    xcap capture, enigo input, Gemini Live adapter, CLI.
+crates/cli    xcap capture, enigo input, cpal audio, model adapters, CLI.
 ```
 
-See [SPEC.md](SPEC.md) for the design and roadmap: voice input, MCP server mode, OpenAI Realtime and local models next.
+See [SPEC.md](SPEC.md) for the design and roadmap.
 
 ## License
 

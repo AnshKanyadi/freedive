@@ -145,7 +145,8 @@ Histograms (p50, p90, p99) per stage: capture, diff, encode, model think, execut
 ```
 freedive run [--model PROVIDER:MODEL] [--mask APP]... [--monitor N] [--max-edge 1280] [--quality 70]
              [--task "request"] [--timeout SECONDS]   # scripted: send one request, end on done or timeout
-             [--voice]                                # talk instead of typing (M4)
+             [--voice] [--mute]                       # talk instead of typing, live models only
+             [--voice-file speech.wav]                # play a WAV in as speech, for tests
 freedive bench [--frames 600] [--width 2560 --height 1440]
 freedive bench --tasks tasks/ --model PROVIDER:MODEL  # real tasks, success and latency (M5)
 freedive capture-test [--seconds 5]      # capture, diff and encode timings on this machine
@@ -199,7 +200,7 @@ Global double Escape stops the session from any app: clears the action queue, re
 `provider:model` selection and the adapters in section 5: Gemini step mode, OpenAI Realtime, OpenAI compatible (covers local servers), Anthropic. Each adapter has unit tests on its wire format against recorded shapes.
 
 **M4: voice**
-Mic input (cpal, 16 kHz PCM16, 20 ms chunks) streamed to live adapters, model audio played back. Push to talk in the terminal first. Step mode adapters get voice later through a speech to text pass.
+Mic input (cpal, 16 kHz PCM16, 20 ms chunks) streamed to live adapters, model audio played back. An energy detector (`core/src/audio.rs`) sends only speech, with 200 ms of pre-roll, and marks its end after 700 ms of quiet. The mic is gated while the speaker plays, so the model does not hear itself without echo cancellation. When speech starts the engine forces a fresh frame, and the Gemini adapter sends that frame as video once, because a spoken request has no message to attach it to and lasts long enough for the image to be taken in first. `--voice-file` feeds a WAV through the same path in real time. Step mode adapters get voice later through a speech to text pass.
 
 **M5: measured**
 `tasks/*.toml`: harmless scripted tasks with a start state and a check (URL, window title, file). `freedive bench --tasks` runs them per model and reports success rate, time per task, command to first action and per stage latency. Results and the harness are published in the README.

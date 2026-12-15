@@ -55,25 +55,42 @@ fn inline_jpeg(f: &Encoded) -> Value {
 /// else, so a request or tool result right behind one is answered before the
 /// model has seen it. Instead the latest frame is held and attached to the
 /// next message, which the model then reads together with the image.
+///
+/// Speech is the exception: a spoken request has no message to carry a frame,
+/// but it lasts seconds, so a frame sent as video when the speech starts has
+/// been taken in by the time the model answers.
 #[derive(Default)]
 pub struct UplinkEncoder {
     frame: Option<Arc<Encoded>>,
+    /// Sequence of the last frame sent as video, so each goes out once.
+    video_seq: Option<u64>,
 }
 
 impl UplinkEncoder {
-    /// Returns the message to send, or None when there is nothing to send yet.
-    pub fn encode(&mut self, msg: &Uplink) -> Option<Value> {
-        Some(match msg {
+    /// Returns the messages to send, often none.
+    pub fn encode(&mut self, msg: &Uplink) -> Vec<Value> {
+        vec![match msg {
             Uplink::Frame(f) => {
                 self.frame = Some(f.clone());
-                return None;
+                return vec![];
             }
             Uplink::Audio(pcm) => {
                 let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-                json!({
+                let audio = json!({
                     "realtimeInput": { "audio": { "data": B64.encode(bytes), "mimeType": "audio/pcm;rate=16000" } }
-                })
+                });
+                match &self.frame {
+                    Some(f) if self.video_seq != Some(f.seq) => {
+                        self.video_seq = Some(f.seq);
+                        let video = json!({ "realtimeInput": { "video": {
+                            "data": B64.encode(&f.jpeg), "mimeType": "image/jpeg"
+                        }}});
+                        return vec![video, audio];
+                    }
+                    _ => audio,
+                }
             }
+            Uplink::AudioEnd => json!({ "realtimeInput": { "audioStreamEnd": true } }),
             Uplink::Text(t) => match self.frame.take() {
                 Some(f) => json!({
                     "clientContent": {
@@ -103,7 +120,7 @@ impl UplinkEncoder {
                 fr["response"] = response;
                 json!({ "toolResponse": { "functionResponses": [fr] } })
             }
-        })
+        }]
     }
 }
 
@@ -131,6 +148,9 @@ pub fn decode_server(v: &Value, said: &mut String) -> Vec<Downlink> {
             for p in parts {
                 if let Some(t) = p.get("text").and_then(Value::as_str) {
                     said.push_str(t);
+                }
+                if let Some(a) = decode_audio(p) {
+                    out.push(a);
                 }
             }
         }
@@ -175,6 +195,28 @@ pub fn decode_server(v: &Value, said: &mut String) -> Vec<Downlink> {
         out.push(Downlink::Error(e.to_string()));
     }
     out
+}
+
+/// Model speech arrives as base64 PCM16 with the rate in the mime type.
+fn decode_audio(part: &Value) -> Option<Downlink> {
+    let inline = part.get("inlineData")?;
+    let mime = inline.get("mimeType")?.as_str()?;
+    if !mime.starts_with("audio/pcm") {
+        return None;
+    }
+    let rate = mime
+        .split(';')
+        .find_map(|p| p.trim().strip_prefix("rate="))
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(24_000);
+    let bytes = B64.decode(inline.get("data")?.as_str()?).ok()?;
+    let pcm = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    Some(Downlink::Audio { pcm, rate })
 }
 
 fn parse(msg: Message) -> Option<Result<Value>> {
@@ -232,15 +274,13 @@ pub async fn connect(
         tokio::spawn(async move {
             let mut enc = UplinkEncoder::default();
             while let Some(msg) = up.recv().await {
-                let Some(body) = enc.encode(&msg) else {
-                    continue;
-                };
-                let body = body.to_string();
-                if let Err(e) = tx.send(Message::text(body)).await {
-                    let _ = down
-                        .send(Downlink::Error(format!("send failed: {e}")))
-                        .await;
-                    break;
+                for body in enc.encode(&msg) {
+                    if let Err(e) = tx.send(Message::text(body.to_string())).await {
+                        let _ = down
+                            .send(Downlink::Error(format!("send failed: {e}")))
+                            .await;
+                        return;
+                    }
                 }
             }
             let _ = tx.close().await;
@@ -317,7 +357,7 @@ mod tests {
 
     #[test]
     fn frames_are_held_for_the_next_message() {
-        assert!(UplinkEncoder::default().encode(&frame(1)).is_none());
+        assert!(UplinkEncoder::default().encode(&frame(1)).is_empty());
     }
 
     #[test]
@@ -325,7 +365,7 @@ mod tests {
         let mut enc = UplinkEncoder::default();
         enc.encode(&frame(1));
         enc.encode(&frame(2));
-        let v = enc.encode(&result(true)).unwrap();
+        let v = enc.encode(&result(true)).remove(0);
         let fr = &v["toolResponse"]["functionResponses"][0];
         assert_eq!(fr["response"]["result"], "done");
         assert_eq!(fr["response"]["screenshot"]["$ref"], "screen-2.jpg");
@@ -335,7 +375,7 @@ mod tests {
             B64.encode([0xff, 0xd8])
         );
         // Each frame is sent once.
-        let again = enc.encode(&result(true)).unwrap();
+        let again = enc.encode(&result(true)).remove(0);
         assert!(again["toolResponse"]["functionResponses"][0]
             .get("parts")
             .is_none());
@@ -345,7 +385,7 @@ mod tests {
     fn request_after_a_frame_is_one_turn_with_the_image() {
         let mut enc = UplinkEncoder::default();
         enc.encode(&frame(7));
-        let v = enc.encode(&Uplink::Text("open safari".into())).unwrap();
+        let v = enc.encode(&Uplink::Text("open safari".into())).remove(0);
         let parts = &v["clientContent"]["turns"][0]["parts"];
         assert_eq!(parts[0]["inlineData"]["mimeType"], "image/jpeg");
         assert_eq!(parts[1]["text"], "open safari");
@@ -356,19 +396,47 @@ mod tests {
     fn request_without_a_frame_is_plain_text() {
         let v = UplinkEncoder::default()
             .encode(&Uplink::Text("hi".into()))
-            .unwrap();
+            .remove(0);
         assert_eq!(v["realtimeInput"]["text"], "hi");
+    }
+
+    #[test]
+    fn speech_carries_the_frame_once_and_ends_the_stream() {
+        let mut enc = UplinkEncoder::default();
+        enc.encode(&frame(4));
+        let first = enc.encode(&Uplink::Audio(vec![0; 4]));
+        assert!(first[0]["realtimeInput"]["video"]["data"].is_string());
+        assert!(first[1]["realtimeInput"]["audio"].is_object());
+        assert_eq!(enc.encode(&Uplink::Audio(vec![0; 4])).len(), 1);
+        let end = enc.encode(&Uplink::AudioEnd);
+        assert_eq!(end[0]["realtimeInput"]["audioStreamEnd"], true);
+        // The frame is still there for the tool result that follows.
+        let r = enc.encode(&result(true)).remove(0);
+        assert!(r["toolResponse"]["functionResponses"][0]["parts"].is_array());
+    }
+
+    #[test]
+    fn decodes_model_speech() {
+        let mut said = String::new();
+        let data = B64.encode([1u8, 0, 0xff, 0xff]);
+        let out = decode_server(
+            &json!({"serverContent": {"modelTurn": {"parts": [
+                {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": data}}
+            ]}}}),
+            &mut said,
+        );
+        assert!(matches!(&out[0], Downlink::Audio { pcm, rate: 24000 } if pcm == &vec![1, -1]));
     }
 
     #[test]
     fn tool_results_map_to_result_or_error() {
         let mut enc = UplinkEncoder::default();
-        let ok = enc.encode(&result(true)).unwrap();
+        let ok = enc.encode(&result(true)).remove(0);
         assert_eq!(
             ok["toolResponse"]["functionResponses"][0]["response"]["result"],
             "done"
         );
-        let bad = enc.encode(&result(false)).unwrap();
+        let bad = enc.encode(&result(false)).remove(0);
         assert_eq!(
             bad["toolResponse"]["functionResponses"][0]["response"]["error"],
             "nope"
@@ -379,7 +447,7 @@ mod tests {
     fn audio_is_little_endian_pcm() {
         let v = UplinkEncoder::default()
             .encode(&Uplink::Audio(vec![1, -1]))
-            .unwrap();
+            .remove(0);
         let data = v["realtimeInput"]["audio"]["data"].as_str().unwrap();
         assert_eq!(B64.decode(data).unwrap(), vec![1, 0, 0xff, 0xff]);
     }

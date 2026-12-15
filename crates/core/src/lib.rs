@@ -1,6 +1,7 @@
 //! Core of freedive: everything that does not touch a real screen, keyboard or network.
 
 pub mod action;
+pub mod audio;
 pub mod diff;
 pub mod encode;
 pub mod engine;

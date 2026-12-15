@@ -9,6 +9,8 @@ pub enum Uplink {
     Frame(Arc<Encoded>),
     /// 16 kHz mono PCM16, little endian.
     Audio(Vec<i16>),
+    /// The user stopped talking.
+    AudioEnd,
     Text(String),
     ToolResult {
         id: String,
@@ -31,6 +33,11 @@ pub enum Downlink {
     TurnDone,
     /// The model was interrupted by the user speaking.
     Interrupted,
+    /// Speech from the model, mono PCM16.
+    Audio {
+        pcm: Vec<i16>,
+        rate: u32,
+    },
     Error(String),
     Closed,
 }
