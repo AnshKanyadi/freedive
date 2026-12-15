@@ -91,6 +91,9 @@ pub type Transcribe = Arc<
         + Sync,
 >;
 
+const SKIPPED: &str = "not run: only one action runs per step. Look at the new screenshot \
+and choose the next action from what it shows.";
+
 /// Longest request kept for transcription, one minute at 16 kHz.
 const MAX_SPEECH: usize = 16_000 * 60;
 /// Shorter bursts are coughs and clicks, not requests. 300 ms at 16 kHz.
@@ -204,6 +207,8 @@ pub fn spawn_with_ears<M: StepModel>(
                     if results.len() < waiting.len() {
                         continue;
                     }
+                    // Answer in the order the calls were made.
+                    results.sort_by_key(|r| waiting.iter().position(|c| c.id == r.id));
                     waiting.clear();
                     history.push(Turn::Results {
                         results: std::mem::take(&mut results),
@@ -248,15 +253,24 @@ pub fn spawn_with_ears<M: StepModel>(
                 }
                 continue;
             }
-            for c in &calls {
-                let call = Downlink::ToolCall {
+            // Some models plan several actions in one reply. Run only the
+            // first: the rest were chosen blind, before seeing its result.
+            for c in &calls[1..] {
+                results.push(CallResult {
                     id: c.id.clone(),
                     name: c.name.clone(),
-                    args: c.args.clone(),
-                };
-                if down.send(call).await.is_err() {
-                    return;
-                }
+                    ok: false,
+                    message: SKIPPED.into(),
+                });
+            }
+            let c = &calls[0];
+            let call = Downlink::ToolCall {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                args: c.args.clone(),
+            };
+            if down.send(call).await.is_err() {
+                return;
             }
             waiting = calls;
         }
@@ -393,7 +407,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waits_for_every_result_of_a_reply() {
+    async fn only_the_first_of_several_calls_runs() {
         let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let model = Scripted {
             replies: vec![
@@ -410,18 +424,17 @@ mod tests {
         spawn(model, up_rx, down_tx);
         next(&mut down_rx).await;
         up_tx.send(Uplink::Text("go".into())).await.unwrap();
-        next(&mut down_rx).await;
-        next(&mut down_rx).await;
+        assert!(matches!(next(&mut down_rx).await, Downlink::ToolCall { id, .. } if id == "a"));
         up_tx.send(result("a")).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(
-            seen.lock().len(),
-            1,
-            "must not call the model with half the results"
-        );
-        up_tx.send(result("b")).await.unwrap();
         assert!(matches!(next(&mut down_rx).await, Downlink::TurnDone));
-        assert!(matches!(&seen.lock()[1][2], Turn::Results { results, .. } if results.len() == 2));
+        let history = &seen.lock()[1];
+        let Turn::Results { results, .. } = &history[2] else {
+            panic!("no results in {history:?}");
+        };
+        assert_eq!(results[0].id, "a");
+        assert!(results[0].ok);
+        assert_eq!(results[1].id, "b");
+        assert!(!results[1].ok && results[1].message.starts_with("not run"));
     }
 
     #[tokio::test]
