@@ -412,3 +412,55 @@ impl InputSink for NativeInput {
         }
     }
 }
+
+/// Whether the physical or synthetic Escape key is down right now. None when
+/// this platform has no way to read it yet.
+#[cfg(target_os = "macos")]
+pub fn escape_down() -> Option<bool> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
+    }
+    const COMBINED_SESSION: i32 = 0;
+    const KVK_ESCAPE: u16 = 53;
+    // SAFETY: a pure query of keyboard state with plain value arguments.
+    Some(unsafe { CGEventSourceKeyState(COMBINED_SESSION, KVK_ESCAPE) })
+}
+
+#[cfg(target_os = "windows")]
+pub fn escape_down() -> Option<bool> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    const VK_ESCAPE: i32 = 0x1B;
+    // SAFETY: a pure query of keyboard state with a plain value argument.
+    Some(unsafe { GetAsyncKeyState(VK_ESCAPE) } < 0)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn escape_down() -> Option<bool> {
+    None
+}
+
+/// Watches for a double Escape and fires the signal. Fails if this platform
+/// cannot read the key.
+pub fn watch_kill_switch(kill: Arc<freedive_core::kill::KillSignal>) -> Result<(), String> {
+    if escape_down().is_none() {
+        return Err("the double Escape kill switch is not supported on this platform yet".into());
+    }
+    thread::Builder::new()
+        .name("kill-switch".into())
+        .spawn(move || {
+            let mut tap = freedive_core::kill::DoubleTap::default();
+            while !kill.fired() {
+                let down = escape_down().unwrap_or(false);
+                if tap.sample(std::time::Instant::now(), down, kill.synthetic_escape()) {
+                    kill.fire();
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}

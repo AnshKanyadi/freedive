@@ -65,6 +65,7 @@ freedive bench                       # engine overhead with a fake model
 
 While it runs:
 
+- Press Escape twice anywhere to stop the agent. Held mouse buttons are released and nothing else runs.
 - Move the mouse and the agent pauses. Type to continue.
 - Anything the model marks as sensitive (send, delete, buy) and shortcuts like `cmd+q` wait for you to type `y`.
 - `/stats` prints latency histograms. `/quit` or Ctrl+C stops.

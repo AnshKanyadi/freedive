@@ -1,10 +1,12 @@
 //! Wires capture, pacing, encoding, the model and input execution together.
 
 use crate::action::{Action, Command, RiskPolicy};
+use crate::action::{Key, MouseButton, NamedKey};
 use crate::diff::TileDiffer;
 use crate::encode::{EncodeConfig, FrameEncoder};
 use crate::frame::{Frame, MonitorInfo, Rect};
 use crate::input::{lower, InputOp, InputSink};
+use crate::kill::KillSignal;
 use crate::latest::Latest;
 use crate::metrics::{Metrics, Stage};
 use crate::pacer::{Decision, Pacer, PacerConfig};
@@ -52,6 +54,8 @@ pub struct EngineConfig {
     pub confirm_timeout: Duration,
     /// Longest an action's tool result waits for a frame that shows its effect.
     pub result_wait: Duration,
+    /// Ends the session from outside, for example on a double Escape.
+    pub kill: Option<Arc<KillSignal>>,
 }
 
 impl Default for EngineConfig {
@@ -66,6 +70,7 @@ impl Default for EngineConfig {
             override_pause: Duration::from_secs(3),
             confirm_timeout: Duration::from_secs(60),
             result_wait: Duration::from_secs(3),
+            kill: None,
         }
     }
 }
@@ -92,6 +97,8 @@ pub enum EngineEvent {
     UserTookOver,
     TaskDone(String),
     Error(String),
+    /// The kill switch ended the session.
+    Killed,
 }
 
 pub struct ModelLink {
@@ -188,13 +195,14 @@ where
     let (exec_tx, exec_rx) = std::sync::mpsc::channel::<Job>();
     let executor = {
         let px = cfg.override_px;
+        let kill = cfg.kill.clone();
         let init = init_tx;
         thread::Builder::new()
             .name("executor".into())
             .spawn(move || match make_sink() {
                 Ok(sink) => {
                     let _ = init.send(Ok(None));
-                    executor_loop(sink, exec_rx, px);
+                    executor_loop(sink, exec_rx, px, kill);
                 }
                 Err(e) => {
                     let _ = init.send(Err(format!("input control: {e}")));
@@ -240,9 +248,15 @@ where
     let mut paused_until: Option<Instant> = None;
     let mut command_at: Option<Instant> = None;
     let mut repeat = Repeat::default();
+    let kill = cfg.kill.clone();
+    let mut killed = false;
 
     loop {
         tokio::select! {
+            _ = kill_wait(kill.as_deref()) => {
+                killed = true;
+                break;
+            }
             msg = down.recv() => {
                 let Some(msg) = msg else { break };
                 match msg {
@@ -263,7 +277,15 @@ where
                             exec: &exec_tx,
                             events: &events,
                         };
-                        let (ok, message, acted) = handle_tool(ctx, &name, &args, &mut paused_until, &mut command_at, &mut repeat).await;
+                        // A confirmation can wait a minute, so the kill switch has to cut in here too.
+                        let outcome = tokio::select! {
+                            r = handle_tool(ctx, &name, &args, &mut paused_until, &mut command_at, &mut repeat) => Some(r),
+                            _ = kill_wait(kill.as_deref()) => None,
+                        };
+                        let Some((ok, message, acted)) = outcome else {
+                            killed = true;
+                            break;
+                        };
                         actions += acted as u64;
                         if up.send(Uplink::ToolResult { id, name, ok, message }).await.is_err() {
                             break;
@@ -290,6 +312,9 @@ where
         }
     }
 
+    if killed {
+        let _ = events.send(EngineEvent::Killed).await;
+    }
     shared.stop.store(true, Ordering::Release);
     drop(exec_tx);
     let _ = tokio::task::spawn_blocking(move || {
@@ -468,6 +493,13 @@ async fn handle_tool(
     }
 }
 
+async fn kill_wait(kill: Option<&KillSignal>) {
+    match kill {
+        Some(k) => k.wait().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Waits until a frame captured after `t` has been handed to the model.
 async fn fresh_frame_after(shared: &Shared, t: Instant, limit: Duration) -> bool {
     let mut sent = shared.sent_captured.subscribe();
@@ -617,11 +649,19 @@ fn executor_loop<I: InputSink>(
     mut sink: I,
     jobs: std::sync::mpsc::Receiver<Job>,
     override_px: i32,
+    kill: Option<Arc<KillSignal>>,
 ) {
+    let killed = || kill.as_ref().is_some_and(|k| k.fired());
     // Where we last left the cursor. If it is somewhere else now, a person moved it.
     let mut last_set: Option<(i32, i32)> = None;
 
     for job in jobs {
+        if killed() {
+            let _ = job
+                .reply
+                .send(ExecResult::Failed("stopped by the user".into()));
+            continue;
+        }
         if let (Some((ex, ey)), Some((cx, cy))) = (last_set, sink.cursor()) {
             if (ex - cx).abs() > override_px || (ey - cy).abs() > override_px {
                 last_set = None;
@@ -632,18 +672,47 @@ fn executor_loop<I: InputSink>(
 
         let start = Instant::now();
         let mut failed = None;
+        // Buttons this job pressed and has not released yet.
+        let mut held: Vec<MouseButton> = Vec::new();
         for op in &job.ops {
-            if let InputOp::SleepMs(ms) = op {
-                thread::sleep(Duration::from_millis(*ms));
-                continue;
+            if killed() {
+                failed = Some("stopped by the user".to_string());
+                break;
+            }
+            match op {
+                InputOp::SleepMs(ms) => {
+                    // In slices, so the kill switch does not wait out a long pause.
+                    let until = Instant::now() + Duration::from_millis(*ms);
+                    while !killed() {
+                        let left = until.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        thread::sleep(left.min(Duration::from_millis(10)));
+                    }
+                    continue;
+                }
+                InputOp::Keys(combo) if combo.key == Some(Key::Named(NamedKey::Escape)) => {
+                    if let Some(k) = &kill {
+                        k.note_synthetic_escape(Instant::now());
+                    }
+                }
+                _ => {}
             }
             if let Err(e) = sink.apply(op) {
                 failed = Some(e);
                 break;
             }
-            if let InputOp::MoveTo(x, y) = op {
-                last_set = Some((*x, *y));
+            match op {
+                InputOp::MoveTo(x, y) => last_set = Some((*x, *y)),
+                InputOp::Down(b) => held.push(*b),
+                InputOp::Up(b) => held.retain(|h| h != b),
+                _ => {}
             }
+        }
+        // Never leave a button pressed, whatever stopped the job.
+        for b in held.drain(..) {
+            let _ = sink.apply(&InputOp::Up(b));
         }
         let _ = job.reply.send(match failed {
             Some(e) => ExecResult::Failed(e),
@@ -1055,6 +1124,99 @@ mod tests {
             .filter(|o| matches!(o, InputOp::Click(..)))
             .count();
         assert_eq!(clicks, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn kill_switch_ends_the_run_mid_action() {
+        let (up_tx, up_rx) = mpsc::channel(16);
+        let (down_tx, down_rx) = mpsc::channel(16);
+        mock::spawn(
+            MockConfig {
+                think: Duration::from_millis(1),
+                script: vec![
+                    ("wait".into(), json!({"ms": 5000})),
+                    ("click".into(), json!({"x": 1, "y": 1})),
+                ],
+            },
+            up_rx,
+            down_tx,
+        );
+        let kill = Arc::new(KillSignal::default());
+        let mut cfg = fast_cfg();
+        cfg.kill = Some(kill.clone());
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let (user_tx, user_rx) = mpsc::channel(4);
+        let (ev_tx, mut ev_rx) = mpsc::channel(64);
+        let engine = tokio::spawn(run(
+            cfg,
+            || Ok(SyntheticScreen::new(64, 64, 1.0)),
+            {
+                let ops = ops.clone();
+                move || {
+                    Ok(RecordingSink {
+                        shared: Some(ops),
+                        ..Default::default()
+                    })
+                }
+            },
+            ModelLink {
+                up: up_tx,
+                down: down_rx,
+            },
+            user_rx,
+            ev_tx,
+            Arc::new(Metrics::new()),
+        ));
+        user_tx.send(UserInput::Text("go".into())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let fired_at = Instant::now();
+        kill.fire();
+        tokio::time::timeout(Duration::from_secs(1), engine)
+            .await
+            .expect("engine must stop within a second")
+            .unwrap()
+            .unwrap();
+        assert!(fired_at.elapsed() < Duration::from_millis(500));
+        let mut killed = false;
+        while let Ok(ev) = ev_rx.try_recv() {
+            killed |= matches!(ev, EngineEvent::Killed);
+        }
+        assert!(killed);
+        assert!(!ops.lock().iter().any(|o| matches!(o, InputOp::Click(..))));
+    }
+
+    #[test]
+    fn executor_aborts_and_releases_a_held_button() {
+        let kill = Arc::new(KillSignal::default());
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let sink = RecordingSink {
+            shared: Some(ops.clone()),
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let k = kill.clone();
+        let exec = thread::spawn(move || executor_loop(sink, rx, 4, Some(k)));
+        let (reply, done) = oneshot::channel();
+        tx.send(Job {
+            ops: vec![
+                InputOp::MoveTo(0, 0),
+                InputOp::Down(MouseButton::Left),
+                InputOp::SleepMs(2000),
+                InputOp::MoveTo(50, 50),
+                InputOp::Up(MouseButton::Left),
+            ],
+            reply,
+        })
+        .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        kill.fire();
+        let r = done.blocking_recv().unwrap();
+        assert!(matches!(r, ExecResult::Failed(_)));
+        drop(tx);
+        exec.join().unwrap();
+        let ops = ops.lock();
+        assert!(!ops.contains(&InputOp::MoveTo(50, 50)));
+        assert_eq!(ops.last(), Some(&InputOp::Up(MouseButton::Left)));
     }
 
     #[test]

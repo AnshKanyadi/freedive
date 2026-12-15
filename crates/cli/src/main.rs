@@ -111,6 +111,9 @@ struct RunArgs {
     /// End the session after this many seconds.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<u64>,
+    /// Run without the double Escape kill switch (only where it is not supported).
+    #[arg(long)]
+    no_kill_switch: bool,
     /// Write every frame sent to the model into this folder, for debugging.
     #[arg(long, value_name = "DIR")]
     save_frames: Option<std::path::PathBuf>,
@@ -230,6 +233,14 @@ async fn run(a: RunArgs) -> Result<()> {
         other => bail!("unknown model backend `{other}`"),
     }
 
+    let mut engine_cfg = a.tuning.engine();
+    if !a.no_kill_switch {
+        let kill = Arc::new(freedive_core::kill::KillSignal::default());
+        native::watch_kill_switch(kill.clone())
+            .map_err(|e| anyhow::anyhow!("{e}. Pass --no-kill-switch to run without it."))?;
+        engine_cfg.kill = Some(kill);
+    }
+
     let screen_opts = ScreenOptions {
         monitor: a.monitor,
         logical: !a.native_res,
@@ -276,11 +287,14 @@ async fn run(a: RunArgs) -> Result<()> {
         eprintln!("masking: {}", a.masks.join(", "));
     }
     if !scripted {
-        eprintln!("type a request and press enter. /stats for timings, /quit to stop.\n");
+        eprintln!("type a request and press enter. /stats for timings, /quit to stop.");
+    }
+    if !a.no_kill_switch {
+        eprintln!("press Escape twice anywhere to stop the agent.\n");
     }
 
     let stats = engine::run(
-        a.tuning.engine(),
+        engine_cfg,
         move || NativeScreen::open(screen_opts),
         NativeInput::open,
         link,
@@ -360,6 +374,7 @@ async fn print_events(
                 }
             }
             EngineEvent::Error(e) => eprintln!("[error] {e}"),
+            EngineEvent::Killed => eprintln!("[stopped] double Escape"),
         }
     }
 }
@@ -372,6 +387,8 @@ async fn read_terminal(
 ) {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
+        // Escape pressed in this terminal arrives here as control characters.
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
         let line = line.trim().to_string();
         if let Some(reply) = pending.lock().await.take() {
             let yes = matches!(line.to_lowercase().as_str(), "y" | "yes");

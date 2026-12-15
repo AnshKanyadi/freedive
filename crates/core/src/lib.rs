@@ -6,6 +6,7 @@ pub mod encode;
 pub mod engine;
 pub mod frame;
 pub mod input;
+pub mod kill;
 pub mod latest;
 pub mod metrics;
 pub mod mock;
