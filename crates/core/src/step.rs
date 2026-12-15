@@ -84,8 +84,31 @@ pub fn image_name(f: &Encoded) -> String {
     format!("screen-{}.jpg", f.seq)
 }
 
+/// Turns 16 kHz mono speech into text, for models that cannot hear.
+pub type Transcribe = Arc<
+    dyn Fn(Vec<i16>) -> std::pin::Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Longest request kept for transcription, one minute at 16 kHz.
+const MAX_SPEECH: usize = 16_000 * 60;
+/// Shorter bursts are coughs and clicks, not requests. 300 ms at 16 kHz.
+const MIN_SPEECH: usize = 16_000 * 3 / 10;
+
 pub fn spawn<M: StepModel>(
+    model: M,
+    up: mpsc::Receiver<Uplink>,
+    down: mpsc::Sender<Downlink>,
+) -> JoinHandle<()> {
+    spawn_with_ears(model, None, up, down)
+}
+
+/// Like `spawn`, and with `ears` spoken requests are transcribed and then
+/// handled exactly like typed ones.
+pub fn spawn_with_ears<M: StepModel>(
     mut model: M,
+    ears: Option<Transcribe>,
     mut up: mpsc::Receiver<Uplink>,
     down: mpsc::Sender<Downlink>,
 ) -> JoinHandle<()> {
@@ -98,14 +121,46 @@ pub fn spawn<M: StepModel>(
         let mut waiting: Vec<Call> = Vec::new();
         let mut results: Vec<CallResult> = Vec::new();
         let mut next_id = 0u64;
+        let mut speech: Vec<i16> = Vec::new();
 
         while let Some(msg) = up.recv().await {
+            let msg = match msg {
+                Uplink::Audio(chunk) => {
+                    if ears.is_some() && speech.len() < MAX_SPEECH {
+                        speech.extend_from_slice(&chunk);
+                    }
+                    continue;
+                }
+                Uplink::AudioEnd => {
+                    let Some(ears) = &ears else { continue };
+                    let pcm = std::mem::take(&mut speech);
+                    if pcm.len() < MIN_SPEECH {
+                        continue;
+                    }
+                    match ears(pcm).await {
+                        Ok(t) if !t.trim().is_empty() => {
+                            let t = t.trim().to_string();
+                            if down.send(Downlink::Heard(t.clone())).await.is_err() {
+                                return;
+                            }
+                            Uplink::Text(t)
+                        }
+                        Ok(_) => continue,
+                        Err(e) => {
+                            let _ = down
+                                .send(Downlink::Error(format!("transcription failed: {e}")))
+                                .await;
+                            continue;
+                        }
+                    }
+                }
+                other => other,
+            };
             match msg {
                 Uplink::Frame(f) => {
                     frame = Some(f);
                     continue;
                 }
-                // Voice goes to streaming adapters. Step mode has no ears yet.
                 Uplink::Audio(_) | Uplink::AudioEnd => continue,
                 Uplink::Text(text) => {
                     // A new request abandons calls the model is still waiting
@@ -261,6 +316,39 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn spoken_requests_are_transcribed_and_handled_like_text() {
+        let (up_tx, up_rx) = mpsc::channel(64);
+        let (down_tx, mut down_rx) = mpsc::channel(64);
+        let ears: Transcribe = Arc::new(|pcm: Vec<i16>| {
+            Box::pin(async move { Ok(format!("open safari ({} samples)", pcm.len())) })
+        });
+        spawn_with_ears(
+            Scripted {
+                replies: vec![Ok(Reply {
+                    text: "On it.".into(),
+                    ..Default::default()
+                })],
+                seen: Default::default(),
+            },
+            Some(ears),
+            up_rx,
+            down_tx,
+        );
+        assert!(matches!(next(&mut down_rx).await, Downlink::Ready));
+        // A click is too short to be a request.
+        up_tx.send(Uplink::Audio(vec![1; 320])).await.unwrap();
+        up_tx.send(Uplink::AudioEnd).await.unwrap();
+        for _ in 0..20 {
+            up_tx.send(Uplink::Audio(vec![1; 320])).await.unwrap();
+        }
+        up_tx.send(Uplink::AudioEnd).await.unwrap();
+        assert!(
+            matches!(next(&mut down_rx).await, Downlink::Heard(t) if t == "open safari (6400 samples)")
+        );
+        assert!(matches!(next(&mut down_rx).await, Downlink::Transcript(t) if t == "On it."));
     }
 
     #[tokio::test]

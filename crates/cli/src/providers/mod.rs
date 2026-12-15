@@ -4,6 +4,7 @@ pub mod anthropic;
 pub mod gemini_step;
 pub mod openai;
 pub mod openai_realtime;
+pub mod stt;
 
 use anyhow::{bail, Result};
 use base64::engine::general_purpose::STANDARD as B64;

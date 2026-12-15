@@ -139,6 +139,11 @@ struct RunArgs {
     /// Do not play the model's speech.
     #[arg(long)]
     mute: bool,
+    /// With voice on a model that cannot hear (all but gemini-live), how speech
+    /// becomes text: auto, gemini or openai. Auto uses OpenAI for OpenAI models
+    /// when OPENAI_API_KEY is set, otherwise Gemini.
+    #[arg(long, default_value = "auto")]
+    stt: String,
     /// Run without the double Escape kill switch (only where it is not supported).
     #[arg(long)]
     no_kill_switch: bool,
@@ -270,12 +275,6 @@ async fn run(a: RunArgs) -> Result<()> {
         bail!("background mode (--app) is macOS only for now");
     }
     let voice_on = a.voice || a.voice_file.is_some();
-    if voice_on
-        && providers::parse_spec(&a.model, a.base_url.as_deref())?.kind
-            != providers::Kind::GeminiLive
-    {
-        bail!("voice needs a live model (--model gemini-live). Step mode models cannot hear.");
-    }
 
     let (link, up_rx, down_tx) = model_link(256);
     let up_rx = match &a.save_frames {
@@ -453,6 +452,45 @@ fn save_frames(
 }
 
 /// Starts the adapter for `--model` on the given link.
+/// Picks how speech becomes text for a model that cannot hear.
+fn transcriber(choice: &str, kind: providers::Kind) -> Result<freedive_core::step::Transcribe> {
+    use providers::stt;
+    let has = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
+    let openai_model = matches!(
+        kind,
+        providers::Kind::OpenAi | providers::Kind::OpenAiRealtime
+    );
+    let pick = match choice {
+        "auto" if openai_model && has("OPENAI_API_KEY") => "openai",
+        "auto" if has("GEMINI_API_KEY") => "gemini",
+        "auto" if has("OPENAI_API_KEY") => "openai",
+        "auto" => {
+            bail!("voice on this model needs GEMINI_API_KEY or OPENAI_API_KEY for speech to text")
+        }
+        other => other,
+    };
+    let key = |k: &str| std::env::var(k).map_err(|_| anyhow::anyhow!("--stt {pick} needs {k}"));
+    Ok(match pick {
+        "gemini" => {
+            eprintln!("speech to text: gemini-3.1-flash-lite");
+            stt::gemini(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-3.1-flash-lite",
+                key("GEMINI_API_KEY")?,
+            )
+        }
+        "openai" => {
+            eprintln!("speech to text: gpt-4o-mini-transcribe");
+            stt::openai(
+                "https://api.openai.com/v1",
+                "gpt-4o-mini-transcribe",
+                key("OPENAI_API_KEY")?,
+            )
+        }
+        other => bail!("unknown --stt {other}, use auto, gemini or openai"),
+    })
+}
+
 async fn connect_model(
     a: &RunArgs,
     up_rx: mpsc::Receiver<freedive_core::protocol::Uplink>,
@@ -470,6 +508,12 @@ async fn connect_model(
     let key_or_fail = || {
         key.clone()
             .ok_or_else(|| anyhow::anyhow!("missing API key"))
+    };
+    let voice = a.voice || a.voice_file.is_some();
+    let ears = match spec.kind {
+        Kind::GeminiLive | Kind::Mock => None,
+        _ if voice => Some(transcriber(&a.stt, spec.kind)?),
+        _ => None,
     };
     match spec.kind {
         Kind::GeminiLive => {
@@ -490,12 +534,12 @@ async fn connect_model(
                 prompt,
             );
             eprintln!("using {} in step mode", spec.model);
-            step::spawn(m, up_rx, down_tx);
+            step::spawn_with_ears(m, ears, up_rx, down_tx);
         }
         Kind::OpenAi => {
             let m = providers::openai::OpenAiChat::new(&spec.base_url, &spec.model, key, prompt);
             eprintln!("using {} at {} in step mode", spec.model, spec.base_url);
-            step::spawn(m, up_rx, down_tx);
+            step::spawn_with_ears(m, ears, up_rx, down_tx);
         }
         Kind::Anthropic => {
             let m = providers::anthropic::AnthropicMessages::new(
@@ -505,7 +549,7 @@ async fn connect_model(
                 prompt,
             );
             eprintln!("using {} in step mode", spec.model);
-            step::spawn(m, up_rx, down_tx);
+            step::spawn_with_ears(m, ears, up_rx, down_tx);
         }
         Kind::OpenAiRealtime => {
             eprintln!("connecting to {} ...", spec.model);
@@ -516,7 +560,7 @@ async fn connect_model(
                 &prompt,
             )
             .await?;
-            step::spawn(m, up_rx, down_tx);
+            step::spawn_with_ears(m, ears, up_rx, down_tx);
         }
         Kind::Mock => {
             mock::spawn(
