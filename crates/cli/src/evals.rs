@@ -314,7 +314,7 @@ pub fn summary_table(rows: &[Value]) -> String {
         let time = col(&|r| r["report"]["elapsed_ms"].as_f64().map(|v| v / 1000.0));
         let acts = col(&|r| r["report"]["actions"].as_f64());
         let first = col(&|r| r["report"]["stages"]["command to action"]["p50_ms"].as_f64());
-        let think = col(&|r| r["report"]["stages"]["think"]["p50_ms"].as_f64());
+        let think = col(&|r| r["report"]["stages"]["model think"]["p50_ms"].as_f64());
         let replayed = rs
             .iter()
             .filter(|r| r["report"]["replay_finished"] == true)
